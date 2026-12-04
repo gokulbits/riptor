@@ -3,6 +3,7 @@ name = "riptor-seeding"
 description = "Share limits and queueing, as pure logic"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

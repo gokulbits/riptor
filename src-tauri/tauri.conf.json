@@ -84,7 +84,8 @@
         "desktopTemplate": "linux/riptor.desktop",
         "files": {
           "/usr/share/polkit-1/actions/app.riptor.vpn-helper.policy": "linux/app.riptor.vpn-helper.policy",
-          "/usr/lib/systemd/user/riptord.service": "linux/riptord.service"
+          "/usr/lib/systemd/user/riptord.service": "linux/riptord.service",
+          "/usr/lib/systemd/system/riptor-vpn@.service": "linux/riptor-vpn@.service"
         }
       },
       "rpm": {
@@ -97,7 +98,8 @@
         "desktopTemplate": "linux/riptor.desktop",
         "files": {
           "/usr/share/polkit-1/actions/app.riptor.vpn-helper.policy": "linux/app.riptor.vpn-helper.policy",
-          "/usr/lib/systemd/user/riptord.service": "linux/riptord.service"
+          "/usr/lib/systemd/user/riptord.service": "linux/riptord.service",
+          "/usr/lib/systemd/system/riptor-vpn@.service": "linux/riptor-vpn@.service"
         }
       }
     },

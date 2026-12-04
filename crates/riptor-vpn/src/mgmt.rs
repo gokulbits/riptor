@@ -173,6 +173,16 @@ pub fn quote(v: &str) -> Option<String> {
     ))
 }
 
+/// A fresh password for OpenVPN's management interface.
+pub fn new_password() -> anyhow::Result<String> {
+    const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(b.iter()
+        .map(|x| ABC[*x as usize % ABC.len()] as char)
+        .collect())
+}
+
 pub fn credentials(username: &str, password: &str) -> Option<[String; 2]> {
     Some([
         format!("username \"Auth\" {}\n", quote(username)?),

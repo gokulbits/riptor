@@ -711,14 +711,14 @@ mod tests {
     #[tokio::test]
     async fn config_and_providers() {
         let d = tempfile::tempdir().unwrap();
-        let m = SearchManager::new(d.path(), reqwest::Client::new()).unwrap();
+        let m = SearchManager::new(d.path(), riptor_net::http().build().unwrap()).unwrap();
         assert!(d.path().join("search/nova2.py").exists());
         let p = m.providers();
         assert_eq!(p[0].id, "archive");
         m.set_enabled("archive", false).unwrap();
         assert!(!m.providers()[0].enabled);
         assert!(m.set_enabled("nope", false).is_err());
-        let m2 = SearchManager::new(d.path(), reqwest::Client::new()).unwrap();
+        let m2 = SearchManager::new(d.path(), riptor_net::http().build().unwrap()).unwrap();
         assert!(!m2.providers()[0].enabled);
         // Plain-http remote indexers are refused before any key is stored.
         assert!(m
@@ -730,7 +730,7 @@ mod tests {
     #[tokio::test]
     async fn plugin_install_requires_review() {
         let d = tempfile::tempdir().unwrap();
-        let m = SearchManager::new(d.path(), reqwest::Client::new()).unwrap();
+        let m = SearchManager::new(d.path(), riptor_net::http().build().unwrap()).unwrap();
         let f = d.path().join("demo.py");
         std::fs::write(
             &f,
@@ -753,7 +753,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_bad_queries_before_searching() {
         let d = tempfile::tempdir().unwrap();
-        let m = SearchManager::new(d.path(), reqwest::Client::new()).unwrap();
+        let m = SearchManager::new(d.path(), riptor_net::http().build().unwrap()).unwrap();
         let sink: Arc<dyn Fn(SearchEvent) + Send + Sync> = Arc::new(|_| {});
         assert!(m.start("", "all", None, sink.clone()).await.is_err());
         assert!(m.start("x", "nope", None, sink.clone()).await.is_err());

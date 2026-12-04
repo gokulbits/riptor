@@ -3,6 +3,7 @@ name = "riptor-search"
 description = "Search providers for Riptor: Internet Archive, Torznab, nova3 plugins"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -24,7 +25,7 @@ librqbit-core = { version = "9.0.1", default-features = false, features = ["sha1
 librqbit-bencode = "9.0.1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 bytes.workspace = true
-keyring = { version = "3", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
+keyring = "4"
 
 [dev-dependencies]
 tempfile.workspace = true

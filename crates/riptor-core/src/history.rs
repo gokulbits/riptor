@@ -4,11 +4,11 @@
 //! inside Riptor), so someone who digs it out can still forge the file.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use base64::Engine as _;
-use chacha20poly1305::aead::rand_core::RngCore;
-use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -41,9 +41,13 @@ struct Key {
     existed: bool,
     /// The OS store was there but couldn't be read this time.
     unavailable: bool,
+    /// No OS store could be opened this run.
+    no_store: bool,
 }
 
 static KEY: OnceLock<Key> = OnceLock::new();
+// Set when the file was sealed with an OS key this run can't reach.
+static LOCKED_OUT: AtomicBool = AtomicBool::new(false);
 
 fn key() -> &'static Key {
     KEY.get_or_init(|| Key {
@@ -51,6 +55,7 @@ fn key() -> &'static Key {
         kind: KeyKind::BuiltIn,
         existed: false,
         unavailable: false,
+        no_store: false,
     })
 }
 
@@ -66,12 +71,16 @@ fn load_os_key() -> Key {
         kind: KeyKind::BuiltIn,
         existed: false,
         unavailable,
+        no_store: false,
     };
     let entry = match keyring::Entry::new(SERVICE, ACCOUNT) {
         Ok(e) => e,
         Err(e) => {
             warn!("no system credential store ({e}); history uses the built-in key");
-            return fallback(false);
+            return Key {
+                no_store: true,
+                ..fallback(false)
+            };
         }
     };
     match entry.get_password() {
@@ -85,6 +94,7 @@ fn load_os_key() -> Key {
                 kind: KeyKind::Os,
                 existed: true,
                 unavailable: false,
+                no_store: false,
             },
             None => {
                 warn!("the history key in the credential store is malformed");
@@ -93,13 +103,17 @@ fn load_os_key() -> Key {
         },
         Err(keyring::Error::NoEntry) => {
             let mut bytes = [0u8; 32];
-            OsRng.fill_bytes(&mut bytes);
+            if let Err(e) = getrandom::fill(&mut bytes) {
+                warn!("couldn't make a history key ({e}); using the built-in key");
+                return fallback(false);
+            }
             match entry.set_password(&base64::engine::general_purpose::STANDARD.encode(bytes)) {
                 Ok(()) => Key {
                     bytes,
                     kind: KeyKind::Os,
                     existed: false,
                     unavailable: false,
+                    no_store: false,
                 },
                 Err(e) => {
                     warn!("couldn't save a history key ({e}); using the built-in key");
@@ -147,10 +161,12 @@ pub enum HistoryError {
 }
 
 pub fn seal(h: &History) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(!read_only(), "history is read-only this session");
     let k = key();
-    anyhow::ensure!(!k.unavailable, "history is read-only this session");
     let plain = serde_json::to_vec(h)?;
-    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let mut nonce = [0u8; 24];
+    getrandom::fill(&mut nonce)?;
+    let nonce = XNonce::from(nonce);
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(MAGIC);
     header.push(k.kind as u8);
@@ -169,12 +185,21 @@ pub fn seal(h: &History) -> anyhow::Result<Vec<u8>> {
 }
 
 pub fn open(bytes: &[u8]) -> Result<History, HistoryError> {
+    let k = key();
+    let opened = open_with(bytes, k);
+    if k.no_store && matches!(opened, Err(HistoryError::KeyUnavailable)) {
+        LOCKED_OUT.store(true, Ordering::Relaxed);
+    }
+    opened
+}
+
+fn open_with(bytes: &[u8], k: &Key) -> Result<History, HistoryError> {
     if bytes.len() < HEADER_LEN || bytes.len() as u64 > MAX_FILE_BYTES || &bytes[..8] != MAGIC {
         return Err(HistoryError::Rejected);
     }
-    let k = key();
     let kind = bytes[8];
-    if kind == KeyKind::Os as u8 && k.unavailable {
+    // A store that's down for now mustn't cost the user their history.
+    if kind == KeyKind::Os as u8 && (k.unavailable || k.no_store) {
         return Err(HistoryError::KeyUnavailable);
     }
     if kind != k.kind as u8 {
@@ -183,7 +208,7 @@ pub fn open(bytes: &[u8]) -> Result<History, HistoryError> {
     let (header, sealed) = bytes.split_at(HEADER_LEN);
     let plain = XChaCha20Poly1305::new(&k.bytes.into())
         .decrypt(
-            XNonce::from_slice(&header[9..]),
+            &XNonce::try_from(&header[9..]).map_err(|_| HistoryError::Rejected)?,
             Payload {
                 msg: sealed,
                 aad: header,
@@ -197,7 +222,7 @@ pub fn open(bytes: &[u8]) -> Result<History, HistoryError> {
 
 /// The session can't save history (its key couldn't be read), so saves leave the file alone.
 pub fn read_only() -> bool {
-    key().unavailable
+    key().unavailable || LOCKED_OUT.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -242,5 +267,30 @@ mod tests {
         assert!(open(&sealed[..sealed.len() - 1]).is_err());
         assert!(open(b"").is_err());
         assert!(open(br#"{"statistics":{"all_time_upload":999}}"#).is_err());
+    }
+
+    #[test]
+    fn a_file_sealed_with_an_unreachable_os_key_is_left_alone() {
+        let mut sealed = seal(&sample()).unwrap();
+        sealed[8] = KeyKind::Os as u8;
+        let no_store = Key {
+            bytes: BUILT_IN,
+            kind: KeyKind::BuiltIn,
+            existed: false,
+            unavailable: false,
+            no_store: true,
+        };
+        assert!(matches!(
+            open_with(&sealed, &no_store),
+            Err(HistoryError::KeyUnavailable)
+        ));
+        let store = Key {
+            no_store: false,
+            ..no_store
+        };
+        assert!(matches!(
+            open_with(&sealed, &store),
+            Err(HistoryError::Rejected)
+        ));
     }
 }

@@ -123,6 +123,21 @@ docker exec riptor riptor-cli add 'magnet:?xt=urn:btih:...'
 
 To build the image yourself: `docker build -t riptor .`. Every option is in [Configuration](#configuration).
 
+**The VPN in Docker.** Give the container the tunnel device and `NET_ADMIN`, put your provider's OpenVPN profile in `/config`, and name it:
+
+```yaml
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    environment:
+      RIPTOR_VPN_CONFIG: /config/vpn.ovpn
+      RIPTOR_VPN_USERNAME: your-openvpn-username
+      RIPTOR_VPN_PASSWORD_FILE: /run/secrets/vpn_password
+```
+
+The profile is checked and imported at every start, the kill switch turns on (set `RIPTOR_KILL_SWITCH=off` to opt out), and Riptor connects and keeps reconnecting. Torrents, trackers, DHT and searches stay held until the tunnel is up. The container has to start as root: its entrypoint runs the VPN service as root, so OpenVPN can create the tunnel, and drops Riptor itself to `PUID`. Only Riptor's connections use the tunnel, so the web interface stays reachable on your network as before. `docker exec riptor riptor-cli vpn status` shows how it's doing.
+
 ### Headless (Linux)
 
 The Linux packages include `riptord`, which runs without a window, and `riptor-cli`, which controls it over a private local socket with no network port. Its data lives in `~/.local/share/riptor-headless`, separate from the desktop app.
@@ -132,7 +147,19 @@ systemctl --user enable --now riptord
 riptor-cli add 'magnet:?xt=urn:btih:...' --dir ~/Downloads
 ```
 
-`riptor-cli --help` lists the commands and `riptor-cli <command> --help` explains one. Start it with `RIPTOR_WEBUI=on` (and a password, see [Configuration](#configuration)) to get the web interface. Headless mode has no VPN.
+`riptor-cli --help` lists the commands and `riptor-cli <command> --help` explains one. Start it with `RIPTOR_WEBUI=on` (and a password, see [Configuration](#configuration)) to get the web interface.
+
+**The VPN without a desktop.** There's no administrator prompt on a server, so a small root service starts the tunnel for one user, and only that user can ask it. Turn it on once for your account, then import and connect from the command line:
+
+```bash
+sudo systemctl enable --now riptor-vpn@$(id -u)
+riptor-cli vpn import ~/provider-nl.ovpn
+riptor-cli vpn login provider-nl --username YOUR_OPENVPN_USERNAME   # asks for the password
+riptor-cli vpn set --kill-switch on --auto on
+riptor-cli vpn connect
+```
+
+It's the same app-only tunnel as on the desktop: only `riptord`'s own connections use it. With auto-connect on, `riptord` connects at start and reconnects (with a growing wait) if the tunnel fails. Without a credential store, the OpenVPN username and password are kept in `~/.local/share/riptor-headless/vpn/secrets.json`, readable only by you.
 
 ## Features
 
@@ -304,6 +331,12 @@ The desktop app is configured in **Settings**. Headless mode and Docker read `se
 | `RIPTOR_WEBUI_HTTPS` | `on` | Turn off only behind a reverse proxy that adds HTTPS |
 | `RIPTOR_WEBUI_TRUSTED_PROXIES` | | Reverse proxies (IPs or CIDR ranges) whose `X-Forwarded-For` is believed |
 | `RIPTOR_WEBUI_PLUGIN_INSTALL` | `off` | Lets remote clients install and update search plugins |
+| `RIPTOR_VPN_CONFIG` | | An OpenVPN (`.ovpn`) or WireGuard (`.conf`) profile to import and connect at every start |
+| `RIPTOR_VPN_USERNAME` | | The profile's OpenVPN username (often not your account login) |
+| `RIPTOR_VPN_PASSWORD` | | Its OpenVPN password |
+| `RIPTOR_VPN_PASSWORD_FILE` | | Reads that password from a file instead, such as a Docker secret |
+| `RIPTOR_VPN_PORT_FORWARDING` | `off` | Asks the VPN for a forwarded port (NAT-PMP), if your provider offers one |
+| `RIPTOR_KILL_SWITCH` | `on` with a profile | Holds every torrent while the VPN is down |
 
 A variable that's set wins over `settings.json` at every start. Everything else (speed limits, seeding rules, categories, RSS) lives in `/config/settings.json` and the rest of `/config`, or in the web interface's options; stop the container before editing files by hand. Run with `--user 1000:1000` instead of `PUID`/`PGID` if the container should never start as root.
 
@@ -315,9 +348,9 @@ The full threat model, and how to report a vulnerability privately, are in [SECU
 - Save folders can never be system folders, startup folders, `~/.ssh` or Riptor's own data.
 - Downloads are never opened automatically. On Windows, finished files get a Mark-of-the-Web so SmartScreen and Office treat them as internet files.
 - Search plugins install only after you confirm, and run with `python -I`, a cleared environment, time and output limits, and bubblewrap on Linux.
-- VPN profiles have scripts, plugins and file references removed or refused. The small elevated helper accepts one fixed request and re-checks every profile before OpenVPN reads it.
+- VPN profiles have scripts, plugins and file references removed or refused. The small elevated helper accepts one fixed request and re-checks every profile before OpenVPN reads it. Headless, the same helper runs as a root service that only one user's account can reach, checked by the socket's owner and by the kernel's record of who connected.
 - Web seeds must be http(s) on public addresses (checked after DNS and every redirect), with exact lengths and hash checks on every piece.
-- API keys and VPN credentials live in the OS credential store, never in files or backups. Backups use XChaCha20-Poly1305 with an optional Argon2id password, and restores re-validate everything.
+- API keys and VPN credentials live in the OS credential store, never in backups. Headless mode and Docker have no credential store, so VPN credentials go in an owner-only file in the data folder instead. Backups use XChaCha20-Poly1305 with an optional Argon2id password, and restores re-validate everything.
 - No server listens unless you turn on remote control. Its passwords are Argon2id hashes, guessing is limited per client and across all clients, and the web interface runs under a strict Content Security Policy.
 
 <details>
@@ -353,7 +386,7 @@ Riptor needs webkit2gtk 4.1, which those releases don't have and which isn't bac
 <details>
 <summary><b>Can the Docker image use the VPN?</b></summary>
 
-Not by itself: like headless mode, the container has no VPN or kill switch. Run it inside a VPN container's network (`network_mode: service:<vpn>` in compose) and publish the ports there.
+Yes. Give it `NET_ADMIN` and `/dev/net/tun` and set `RIPTOR_VPN_CONFIG`; see [Docker](#docker). Running it inside another VPN container's network (`network_mode: service:<vpn>`) still works too, but then that container decides what leaks when its tunnel drops.
 
 </details>
 

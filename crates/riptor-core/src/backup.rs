@@ -8,8 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::{bail, ensure, Context};
 use argon2::{Algorithm, Argon2, Params, Version};
-use chacha20poly1305::aead::rand_core::RngCore;
-use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 
@@ -93,8 +92,10 @@ pub fn seal(payload: &BackupPayload, password: Option<&str>) -> anyhow::Result<V
         );
     }
     let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
-    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    getrandom::fill(&mut salt)?;
+    let mut nonce = [0u8; 24];
+    getrandom::fill(&mut nonce)?;
+    let nonce = XNonce::from(nonce);
     let key = match password {
         Some(p) => derive_password_key(p, &salt)?,
         None => APP_KEY,
@@ -154,7 +155,7 @@ pub fn open(bytes: &[u8], password: Option<&str>) -> anyhow::Result<BackupPayloa
     let mode = parse_header(bytes)?;
     let (header, ct) = bytes.split_at(HEADER_LEN);
     let salt: [u8; 16] = header[10..26].try_into().expect("fixed size");
-    let nonce = XNonce::from_slice(&header[26..50]);
+    let nonce = &XNonce::try_from(&header[26..50]).expect("fixed size");
     let key = match mode {
         Mode::AppKey => APP_KEY,
         Mode::Password => match password {

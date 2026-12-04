@@ -239,7 +239,7 @@ function DataUse({ s, set }: { s: Settings; set: (patch: Partial<Settings>) => v
   );
 }
 
-/** Country codes next to peers, from DB-IP's free list. */
+/** Flags next to peers, from DB-IP's free list. */
 function PeerCountries({ s, set }: { s: Settings; set: (patch: Partial<Settings>) => void }) {
   const [status, setStatus] = useState<CountryStatus | null>(null);
   const visible = useVisible();

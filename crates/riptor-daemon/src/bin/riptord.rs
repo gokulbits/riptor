@@ -18,11 +18,15 @@ fn main() -> anyhow::Result<()> {
 mod unix {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use anyhow::{bail, ensure, Context};
-    use riptor_core::{AddParams, Engine, EngineConfig, Source};
+    use riptor_core::{AddParams, Engine, EngineConfig, Settings, Source};
     use riptor_daemon::{resolve_ids, Request, Response, MAX_LINE};
+    use riptor_services::vpn::{find_profile, Phase, ProfileView, VpnManager};
+    use riptor_vpn::profiles::ProfileStore;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{UnixListener, UnixStream};
     use tracing::{info, warn};
@@ -99,6 +103,45 @@ mod unix {
         Ok(())
     }
 
+    /// Written before the engine starts, so it starts held instead of leaking until the
+    /// rest of the environment is applied.
+    fn kill_switch_first(data_dir: &Path) -> anyhow::Result<()> {
+        let Some(on) = riptor_daemon::env::kill_switch(|k| std::env::var(k).ok())? else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join("settings.json");
+        let mut s: Settings = riptor_core::state_file::load(&path)?;
+        s.migrate();
+        if s.validate().is_err() {
+            s = Settings::default();
+        }
+        if s.vpn_required != on {
+            s.vpn_required = on;
+            riptor_core::state_file::save(&path, &s)?;
+        }
+        Ok(())
+    }
+
+    fn start_vpn(engine: &Arc<Engine>, data_dir: &Path) -> anyhow::Result<Arc<VpnManager>> {
+        // Profiles can hold private keys inline.
+        let dir = data_dir.join("vpn");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let store = ProfileStore::with_secret_file(data_dir)?;
+        let vpn = VpnManager::new(
+            engine.clone(),
+            data_dir,
+            store,
+            riptor_daemon::vpn::Service::default(),
+            riptor_daemon::vpn::log_status(),
+        )?;
+        if let Some(env) = riptor_daemon::env::vpn(|k| std::env::var(k).ok())? {
+            riptor_daemon::vpn::import_from_env(&vpn, data_dir, &env)?;
+        }
+        Ok(vpn)
+    }
+
     pub async fn run() -> anyhow::Result<()> {
         use tracing_subscriber::layer::SubscriberExt;
         use tracing_subscriber::util::SubscriberInitExt;
@@ -111,6 +154,7 @@ mod unix {
             .with(riptor_services::logs::Capture)
             .init();
         let data_dir = args()?;
+        kill_switch_first(&data_dir)?;
         // Falls back to the built-in key where there is no keyring (most servers).
         riptor_core::history::use_os_key();
         let engine = Engine::start(EngineConfig {
@@ -118,9 +162,14 @@ mod unix {
         })
         .await?;
         from_env(&engine, &data_dir).await?;
+        let vpn = start_vpn(&engine, &data_dir)?;
         if engine.kill_switch_on() {
-            warn!("the kill switch is on, but headless mode has no VPN: torrents stay held");
+            info!("the kill switch is on: torrents are held until the VPN connects");
         }
+        tokio::spawn(vpn.clone().auto_connect());
+        // Whether the tunnel should be up: auto-connect, then whatever riptor-cli last asked.
+        let wanted = Arc::new(AtomicBool::new(vpn.prefs().auto_connect));
+        tokio::spawn(riptor_daemon::vpn::keep_up(vpn.clone(), wanted.clone()));
 
         let dir = riptor_daemon::socket_dir();
         private_dir(&dir)?;
@@ -168,9 +217,10 @@ mod unix {
             tokio::select! {
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
+                    let vpn = (vpn.clone(), wanted.clone());
                     let (engine, stop_tx) = (engine.clone(), stop_tx.clone());
                     tokio::spawn(async move {
-                        if let Err(e) = serve(stream, &engine, &stop_tx).await {
+                        if let Err(e) = serve(stream, &engine, &vpn, &stop_tx).await {
                             warn!("control connection: {e:#}");
                         }
                     });
@@ -182,6 +232,12 @@ mod unix {
         }
         info!("shutting down");
         let _ = std::fs::remove_file(&sock);
+        if tokio::time::timeout(Duration::from_secs(5), vpn.shutdown())
+            .await
+            .is_err()
+        {
+            warn!("VPN disconnect timed out");
+        }
         engine.shutdown().await?;
         Ok(())
     }
@@ -189,6 +245,7 @@ mod unix {
     async fn serve(
         stream: UnixStream,
         engine: &Arc<Engine>,
+        vpn: &Vpn,
         stop: &tokio::sync::mpsc::Sender<()>,
     ) -> anyhow::Result<()> {
         let (r, mut w) = stream.into_split();
@@ -200,7 +257,7 @@ mod unix {
                     let _ = stop.send(()).await;
                     Response::ok(serde_json::Value::Null)
                 }
-                Ok(req) => match handle(engine, req).await {
+                Ok(req) => match handle(engine, vpn, req).await {
                     Ok(v) => Response::ok(v),
                     Err(e) => Response::err(&e),
                 },
@@ -217,7 +274,105 @@ mod unix {
         engine.snapshot().0.into_iter().map(|t| t.id).collect()
     }
 
-    async fn handle(engine: &Arc<Engine>, req: Request) -> anyhow::Result<serde_json::Value> {
+    fn vpn_status(engine: &Engine, vpn: &VpnManager) -> anyhow::Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "status": vpn.status(),
+            "prefs": vpn.prefs(),
+            "kill_switch": engine.settings().vpn_required,
+            "held": engine.kill_switch_on(),
+            "network": engine.network(),
+        }))
+    }
+
+    /// The manager, and whether the tunnel should stay up.
+    type Vpn = (Arc<VpnManager>, Arc<AtomicBool>);
+
+    async fn handle_vpn(
+        engine: &Arc<Engine>,
+        (vpn, wanted): &Vpn,
+        req: Request,
+    ) -> anyhow::Result<serde_json::Value> {
+        let profile = |wanted: &str| find_profile(&vpn.store().list(), wanted);
+        Ok(match req {
+            Request::VpnStatus => vpn_status(engine, vpn)?,
+            Request::VpnProfiles => serde_json::to_value(vpn.profiles())?,
+            Request::VpnImport { file, name } => {
+                ensure!(file.is_absolute(), "give the profile's full path");
+                let (stem, bytes) = riptor_vpn::profiles::read_profile_file(&file)?;
+                let p = vpn
+                    .store()
+                    .import(name.as_deref().unwrap_or(&stem), &bytes)?;
+                serde_json::to_value(ProfileView::new(vpn.store(), p))?
+            }
+            Request::VpnLogin {
+                profile: name,
+                username,
+                password,
+            } => {
+                let password = zeroize::Zeroizing::new(password);
+                let p = profile(&name)?;
+                vpn.store().set_credentials(&p.id, &username, &password)?;
+                serde_json::Value::Null
+            }
+            Request::VpnConnect { profile: name } => {
+                let id = match name {
+                    Some(w) => profile(&w)?.id,
+                    None => vpn.default_profile().context(
+                        "name the profile to connect; riptor-cli vpn profiles lists them",
+                    )?,
+                };
+                wanted.store(true, Ordering::SeqCst);
+                vpn.connect(&id).await?;
+                let s = riptor_daemon::vpn::settle(vpn, Duration::from_secs(130)).await;
+                ensure!(
+                    !matches!(s.phase, Phase::Error),
+                    "{}",
+                    s.message.unwrap_or_else(|| "the VPN didn't connect".into())
+                );
+                vpn_status(engine, vpn)?
+            }
+            Request::VpnDisconnect => {
+                wanted.store(false, Ordering::SeqCst);
+                vpn.disconnect().await;
+                vpn_status(engine, vpn)?
+            }
+            Request::VpnRemove { profile: name } => {
+                let id = profile(&name)?.id;
+                if vpn.status().profile_id.as_deref() == Some(id.as_str()) {
+                    wanted.store(false, Ordering::SeqCst);
+                }
+                vpn.delete(&id).await?;
+                serde_json::Value::Null
+            }
+            Request::VpnSet {
+                auto_connect,
+                port_forwarding,
+                kill_switch,
+            } => {
+                let mut p = vpn.prefs();
+                if let Some(on) = auto_connect {
+                    p.auto_connect = on;
+                }
+                if let Some(on) = port_forwarding {
+                    p.port_forwarding = on;
+                }
+                vpn.set_prefs(p)?;
+                if let Some(on) = kill_switch {
+                    let mut s = engine.settings();
+                    s.vpn_required = on;
+                    engine.update_settings(s).await?;
+                }
+                vpn_status(engine, vpn)?
+            }
+            _ => unreachable!("only VPN requests come here"),
+        })
+    }
+
+    async fn handle(
+        engine: &Arc<Engine>,
+        vpn: &Vpn,
+        req: Request,
+    ) -> anyhow::Result<serde_json::Value> {
         Ok(match req {
             Request::List => serde_json::to_value(engine.snapshot().0)?,
             Request::Stats => serde_json::to_value(engine.snapshot().1)?,
@@ -272,6 +427,14 @@ mod unix {
                 engine.set_piece_order(&resolve_ids(&known(engine), &ids)?, order)?;
                 serde_json::Value::Null
             }
+            req @ (Request::VpnStatus
+            | Request::VpnProfiles
+            | Request::VpnImport { .. }
+            | Request::VpnLogin { .. }
+            | Request::VpnConnect { .. }
+            | Request::VpnDisconnect
+            | Request::VpnRemove { .. }
+            | Request::VpnSet { .. }) => handle_vpn(engine, vpn, req).await?,
             Request::Shutdown => serde_json::Value::Null,
         })
     }

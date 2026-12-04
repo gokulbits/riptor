@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PeerInfo } from "../../lib/types";
-import { countryName, peerIp, sortPeers } from "./peers";
+import { countryName, flagUrl, loadFlags, peerIp, sortPeers } from "./peers";
 
 const peer = (addr: string, downloaded: number, uploaded = 0): PeerInfo => ({
   addr,
@@ -33,5 +33,22 @@ describe("peers", () => {
   it("names countries and falls back to the code", () => {
     expect(countryName("DE")).not.toBe("");
     expect(countryName("not a region")).toBe("not a region");
+  });
+
+  it("finds a flag for every country code", async () => {
+    const flags = await loadFlags();
+    for (const code of ["DE", "US", "JP", "BR", "IN"]) {
+      const url = flagUrl(flags, code);
+      expect(url).toMatch(/^data:image\/svg\+xml;charset=utf-8,%3Csvg/);
+      expect(decodeURIComponent(url!.split(",")[1])).not.toMatch(/<script|\son\w+=/i);
+    }
+  });
+
+  it("shows no flag for codes it doesn't know", async () => {
+    const flags = await loadFlags();
+    for (const code of ["", "de", "XX", "DEU", "__proto__", "constructor", "D\u0000", "../DE"]) {
+      expect(flagUrl(flags, code)).toBeNull();
+    }
+    expect(flagUrl({}, "DE")).toBeNull();
   });
 });

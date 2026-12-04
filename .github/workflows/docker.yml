@@ -92,6 +92,55 @@ jobs:
           [ "$(docker logs fresh 2>&1 | grep -c "Riptor made one")" = 1 ]
           docker rm -f fresh riptor
 
+      - name: VPN smoke test
+        run: |
+          set -euo pipefail
+          # A profile for an unreachable server: the tunnel never comes up, but every step
+          # up to OpenVPN dialling out runs for real.
+          mkdir vpnconf
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj /CN=smoke -days 1 -out ca.pem
+          { printf 'client\ndev tun\nproto udp\nremote 192.0.2.1 1194\nauth-user-pass\n<ca>\n'; cat ca.pem; printf '</ca>\n'; } > vpnconf/vpn.ovpn
+          docker run -d --name vpn --health-interval 3s \
+            --cap-add NET_ADMIN --device /dev/net/tun \
+            -e RIPTOR_WEBUI=off \
+            -e RIPTOR_VPN_CONFIG=/config/vpn.ovpn \
+            -e RIPTOR_VPN_USERNAME=smoke -e RIPTOR_VPN_PASSWORD=smoke-password \
+            -v "$PWD/vpnconf:/config" riptor:test
+          for _ in $(seq 1 45); do
+            docker exec vpn sh -c 'grep -qx openvpn /proc/[0-9]*/comm' 2>/dev/null && break
+            sleep 2
+          done
+          docker logs vpn 2>&1 | grep -q "serving user 1000"
+          docker exec vpn riptor-cli vpn status | tee status.txt
+          grep -q "kill switch      on (torrents are held)" status.txt
+          docker exec vpn riptor-cli vpn profiles | grep -q "saved"
+          docker exec vpn riptor-cli stats | grep -q "network   blocked"
+          # OpenVPN runs as root; riptord and the management socket belong to PUID.
+          pid=$(docker exec vpn sh -c 'grep -lx openvpn /proc/[0-9]*/comm | head -n1 | cut -d/ -f3')
+          [ "$(docker exec vpn stat -c %u "/proc/$pid")" = 0 ]
+          [ "$(docker exec vpn stat -c %u /run/riptor-vpn-sock/1000/mgmt.sock)" = 1000 ]
+          [ "$(docker exec vpn stat -c %a /run/riptor-vpn-sock/1000/service.sock)" = 600 ]
+          # Nobody else may ask the service for a tunnel.
+          if docker exec -u 1001 vpn python3 -c "import socket; socket.socket(socket.AF_UNIX).connect('/run/riptor-vpn-sock/1000/service.sock')"; then
+            echo "another user reached the VPN service"; exit 1
+          fi
+          # The secrets stay out of the profile and in an owner-only file.
+          [ "$(docker exec vpn stat -c %a /config/vpn/secrets.json)" = 600 ]
+          if docker exec vpn sh -c 'grep -rq smoke-password /config/vpn/profiles'; then
+            echo "the VPN password is in a profile"; exit 1
+          fi
+          docker exec vpn riptor-cli vpn disconnect
+          for _ in $(seq 1 15); do
+            docker exec vpn sh -c 'grep -qx openvpn /proc/[0-9]*/comm' 2>/dev/null || break
+            sleep 1
+          done
+          if docker exec vpn sh -c 'grep -qx openvpn /proc/[0-9]*/comm'; then
+            echo "OpenVPN kept running after disconnect"; exit 1
+          fi
+          docker stop -t 30 vpn
+          [ "$(docker inspect -f '{{.State.ExitCode}}' vpn)" = 0 ] || { docker logs vpn; exit 1; }
+          docker rm -f vpn
+
       - name: Push
         if: github.event_name == 'release'
         env:

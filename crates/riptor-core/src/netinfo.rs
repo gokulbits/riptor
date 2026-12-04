@@ -49,12 +49,16 @@ fn query() -> NetInfo {
         .GetNetworkNames()
         .map(|v| {
             v.into_iter()
-                .filter_map(|n| clean(&n.to_string()))
+                .filter_map(|n| clean(&n.to_string_lossy()))
                 .collect()
         })
         .unwrap_or_default();
     if names.is_empty() {
-        names.extend(p.ProfileName().ok().and_then(|n| clean(&n.to_string())));
+        names.extend(
+            p.ProfileName()
+                .ok()
+                .and_then(|n| clean(&n.to_string_lossy())),
+        );
     }
     NetInfo { metered, names }
 }

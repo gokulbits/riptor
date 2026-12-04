@@ -64,7 +64,7 @@ pub async fn install(search_dir: &Path) -> anyhow::Result<()> {
         .as_ref()
         .context("Riptor can only set up Python by itself on Windows")?;
     // The shared client's 30 s timeout is too short for 12 MB on a slow line.
-    let http = reqwest::Client::builder()
+    let http = riptor_net::http()
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(|a| {
             if a.previous().len() >= 5 || a.url().scheme() != "https" {

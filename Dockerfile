@@ -1,24 +1,26 @@
 # syntax=docker/dockerfile:1
 # Headless Riptor (riptord + riptor-cli) with remote control and the web interface.
-# python3 runs search plugins; see README.md, "Docker".
+# python3 runs search plugins; openvpn and wireguard-tools run the app-only VPN when the
+# container gets NET_ADMIN and /dev/net/tun. See README.md, "Docker".
 
 FROM rust:1-slim-trixie AS build
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config libdbus-1-dev cmake make perl \
+    && apt-get install -y --no-install-recommends cmake make perl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p riptor-daemon \
+    cargo build --release --locked -p riptor-daemon -p riptor-vpn-helper \
     && mkdir /out \
-    && cp target/release/riptord target/release/riptor-cli /out/
+    && cp target/release/riptord target/release/riptor-cli target/release/riptor-vpn-helper /out/
 
 FROM debian:trixie-slim
 ARG DEBIAN_FRONTEND=noninteractive
 # setpriv is split out of util-linux on newer Debian; either way it has to be there.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libdbus-1-3 tzdata python3 \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata python3 \
+        openvpn wireguard-tools iproute2 \
     && (apt-get install -y --no-install-recommends setpriv || true) \
     && command -v setpriv \
     && rm -rf /var/lib/apt/lists/*

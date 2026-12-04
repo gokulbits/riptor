@@ -64,7 +64,7 @@ mod imp {
         owp.set_raw_value(
             PROG_TORRENT,
             &winreg::RegValue {
-                bytes: vec![],
+                bytes: Vec::new().into(),
                 vtype: REG_NONE,
             },
         )?;

@@ -1,8 +1,9 @@
 [package]
 name = "riptor-services"
-description = "Search, RSS and logs shared by the app, riptord and remote control"
+description = "Search, RSS, the VPN and logs shared by the app, riptord and remote control"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -17,3 +18,9 @@ riptor-core = { path = "../riptor-core" }
 riptor-net = { path = "../riptor-net" }
 riptor-search = { path = "../riptor-search" }
 riptor-rss = { path = "../riptor-rss" }
+riptor-vpn = { path = "../riptor-vpn" }
+serde_json.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

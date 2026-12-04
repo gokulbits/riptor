@@ -75,21 +75,77 @@ pub fn apply(s: &mut Settings, get: impl Fn(&str) -> Option<String>) -> anyhow::
         w.reverse_proxy = true;
         w.trusted_proxies = v.trim().to_string();
     }
+    if let Some(on) = kill_switch(get)? {
+        s.vpn_required = on;
+    }
     Ok(())
+}
+
+/// `RIPTOR_KILL_SWITCH`, which is on unless turned off once a VPN profile is given.
+pub fn kill_switch(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<bool>> {
+    let get = |var: &str| get(var).filter(|v| !v.trim().is_empty());
+    match get("RIPTOR_KILL_SWITCH") {
+        Some(v) => Ok(Some(flag("RIPTOR_KILL_SWITCH", &v)?)),
+        None if get("RIPTOR_VPN_CONFIG").is_some() => Ok(Some(true)),
+        None => Ok(None),
+    }
+}
+
+/// A VPN profile to import and connect at every start.
+#[derive(Debug, PartialEq)]
+pub struct Vpn {
+    pub config: PathBuf,
+    /// OpenVPN's username and password, for profiles that sign in.
+    pub login: Option<(String, String)>,
+    pub port_forwarding: Option<bool>,
+}
+
+/// `RIPTOR_VPN_CONFIG` and the variables that go with it.
+pub fn vpn(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Vpn>> {
+    let get = |var: &str| get(var).filter(|v| !v.trim().is_empty());
+    let username = get("RIPTOR_VPN_USERNAME").map(|u| u.trim().to_string());
+    let password = secret(get, "RIPTOR_VPN_PASSWORD", "RIPTOR_VPN_PASSWORD_FILE")?;
+    let port_forwarding = get("RIPTOR_VPN_PORT_FORWARDING")
+        .map(|v| flag("RIPTOR_VPN_PORT_FORWARDING", &v))
+        .transpose()?;
+    let Some(config) = get("RIPTOR_VPN_CONFIG") else {
+        ensure!(
+            username.is_none() && password.is_none() && port_forwarding.is_none(),
+            "the RIPTOR_VPN_* variables need RIPTOR_VPN_CONFIG, the profile they belong to"
+        );
+        return Ok(None);
+    };
+    let login = match (username, password) {
+        (Some(u), Some(p)) => Some((u, p)),
+        (None, None) => None,
+        _ => bail!("set both RIPTOR_VPN_USERNAME and RIPTOR_VPN_PASSWORD, or neither"),
+    };
+    Ok(Some(Vpn {
+        config: path("RIPTOR_VPN_CONFIG", &config)?,
+        login,
+        port_forwarding,
+    }))
 }
 
 /// `RIPTOR_WEBUI_PASSWORD`, or the first line of the file `RIPTOR_WEBUI_PASSWORD_FILE` names.
 pub fn password(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<String>> {
-    let direct = get("RIPTOR_WEBUI_PASSWORD").filter(|v| !v.is_empty());
-    let file = get("RIPTOR_WEBUI_PASSWORD_FILE").filter(|v| !v.trim().is_empty());
+    secret(get, "RIPTOR_WEBUI_PASSWORD", "RIPTOR_WEBUI_PASSWORD_FILE")
+}
+
+/// `var` itself, or the first line of the file `file_var` names, such as a Docker secret.
+fn secret(
+    get: impl Fn(&str) -> Option<String>,
+    var: &str,
+    file_var: &str,
+) -> anyhow::Result<Option<String>> {
+    let direct = get(var).filter(|v| !v.is_empty());
+    let file = get(file_var).filter(|v| !v.trim().is_empty());
     match (direct, file) {
-        (Some(_), Some(_)) => {
-            bail!("set RIPTOR_WEBUI_PASSWORD or RIPTOR_WEBUI_PASSWORD_FILE, not both")
-        }
+        (Some(_), Some(_)) => bail!("set {var} or {file_var}, not both"),
         (Some(p), None) => Ok(Some(p)),
         (None, Some(f)) => {
             use std::io::Read;
-            let f = path("RIPTOR_WEBUI_PASSWORD_FILE", &f)?;
+            let f = path(file_var, &f)?;
             let mut text = String::new();
             std::fs::File::open(&f)
                 .and_then(|h| h.take(MAX_PASSWORD_FILE).read_to_string(&mut text))
@@ -174,6 +230,77 @@ mod tests {
         let mut s = Settings::default();
         apply(&mut s, vars(&[("RIPTOR_WEBUI_ADDRESS", "evil.example")])).unwrap();
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn a_vpn_profile_turns_the_kill_switch_on() {
+        let conf = root("vpn.ovpn");
+        let mut s = Settings::default();
+        apply(&mut s, vars(&[("RIPTOR_VPN_CONFIG", &conf)])).unwrap();
+        assert!(s.vpn_required, "on unless turned off");
+        let mut s = Settings::default();
+        apply(
+            &mut s,
+            vars(&[("RIPTOR_VPN_CONFIG", &conf), ("RIPTOR_KILL_SWITCH", "off")]),
+        )
+        .unwrap();
+        assert!(!s.vpn_required);
+        let mut s = Settings::default();
+        apply(&mut s, vars(&[("RIPTOR_KILL_SWITCH", "on")])).unwrap();
+        assert!(s.vpn_required);
+        // Nothing set leaves whatever settings.json says.
+        assert_eq!(kill_switch(vars(&[])).unwrap(), None);
+        assert!(kill_switch(vars(&[("RIPTOR_KILL_SWITCH", "perhaps")])).is_err());
+    }
+
+    #[test]
+    fn vpn_variables_come_together() {
+        let conf = root("vpn.ovpn");
+        assert_eq!(vpn(vars(&[])).unwrap(), None);
+        let v = vpn(vars(&[
+            ("RIPTOR_VPN_CONFIG", &conf),
+            ("RIPTOR_VPN_USERNAME", " me "),
+            ("RIPTOR_VPN_PASSWORD", "pw"),
+            ("RIPTOR_VPN_PORT_FORWARDING", "on"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(v.config, PathBuf::from(&conf));
+        assert_eq!(v.login, Some(("me".into(), "pw".into())));
+        assert_eq!(v.port_forwarding, Some(true));
+
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("vpn-pw");
+        std::fs::write(&f, "from-a-secret\n").unwrap();
+        let file = f.display().to_string();
+        let v = vpn(vars(&[
+            ("RIPTOR_VPN_CONFIG", &conf),
+            ("RIPTOR_VPN_USERNAME", "me"),
+            ("RIPTOR_VPN_PASSWORD_FILE", &file),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(v.login, Some(("me".into(), "from-a-secret".into())));
+
+        for bad in [
+            vec![("RIPTOR_VPN_CONFIG", "vpn.ovpn")],
+            vec![("RIPTOR_VPN_USERNAME", "me"), ("RIPTOR_VPN_PASSWORD", "pw")],
+            vec![
+                ("RIPTOR_VPN_CONFIG", conf.as_str()),
+                ("RIPTOR_VPN_USERNAME", "me"),
+            ],
+            vec![
+                ("RIPTOR_VPN_CONFIG", conf.as_str()),
+                ("RIPTOR_VPN_PORT_FORWARDING", "maybe"),
+            ],
+            vec![
+                ("RIPTOR_VPN_CONFIG", conf.as_str()),
+                ("RIPTOR_VPN_PASSWORD", "a"),
+                ("RIPTOR_VPN_PASSWORD_FILE", file.as_str()),
+            ],
+        ] {
+            assert!(vpn(vars(&bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
