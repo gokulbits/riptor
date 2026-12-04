@@ -6,4 +6,5 @@ pub mod mgmt;
 pub mod natpmp;
 pub mod ovpn;
 pub mod profiles;
+pub mod service;
 pub mod wg;

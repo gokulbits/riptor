@@ -3,7 +3,7 @@
 use std::path::Path;
 
 /// The account password, for when the desktop can't show its own prompt; wiped when dropped.
-pub type Password = zeroize::Zeroizing<String>;
+pub type Password = riptor_services::vpn::Password;
 
 /// An elevated helper that keeps running; dropping this doesn't stop it.
 pub struct Elevated {

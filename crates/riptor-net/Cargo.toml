@@ -3,6 +3,7 @@ name = "riptor-net"
 description = "Address checks shared by Riptor's outgoing connections"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

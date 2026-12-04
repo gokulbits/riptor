@@ -2692,7 +2692,7 @@ impl Engine {
             *self.alt_window.lock() = None;
             return;
         }
-        let now = jiff::Zoned::now();
+        let now = jiff::ZonedDateTime::now();
         let inside = sched.active(
             now.weekday().to_monday_zero_offset() as u32,
             (i16::from(now.hour()) * 60 + i16::from(now.minute())) as u16,

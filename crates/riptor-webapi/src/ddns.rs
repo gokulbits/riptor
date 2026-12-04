@@ -30,7 +30,7 @@ pub fn verdict(body: &str) -> Result<&'static str, String> {
 }
 
 pub async fn run(cfg: Ddns, data_dir: PathBuf, note: Arc<Mutex<Option<String>>>) {
-    let Ok(http) = reqwest::Client::builder()
+    let Ok(http) = riptor_net::http()
         .timeout(Duration::from_secs(20))
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())

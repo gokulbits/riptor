@@ -3,6 +3,7 @@ name = "riptor-storage"
 description = "Cached, hardened torrent storage for librqbit"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -21,7 +22,7 @@ librqbit-core = { version = "9.0.1", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_System_IO",
   "Win32_System_Ioctl",
@@ -32,7 +33,7 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 tempfile.workspace = true
 proptest = "1"
-criterion = { version = "0.5", default-features = false }
+criterion = { version = "0.8", default-features = false }
 rand = "0.10"
 
 [[bench]]

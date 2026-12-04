@@ -1,9 +1,10 @@
-//! Search, RSS and the log buffer, shared by the desktop app, `riptord` and remote control.
+//! Search, RSS, the VPN and the log buffer, shared by the desktop app, `riptord` and remote control.
 #![forbid(unsafe_code)]
 
 pub mod logs;
 pub mod rss;
 pub mod search;
+pub mod vpn;
 
 use std::sync::{Arc, OnceLock};
 
