@@ -517,7 +517,12 @@ impl VpnManager {
             c.tasks.push(timeout);
         }
         drop(conn);
-        self.set_status(|s| s.message = Some("Connecting…".into()));
+        // The reader may already have failed the attempt; keep its reason.
+        self.set_status(|s| {
+            if s.phase == Phase::Connecting {
+                s.message = Some("Connecting…".into());
+            }
+        });
         Ok(())
     }
 

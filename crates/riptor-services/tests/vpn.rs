@@ -249,7 +249,8 @@ async fn a_rejected_login_fails_and_stays_held() {
     let t = setup(Script::RejectLogin, false).await;
     t.vpn.connect(&t.id).await.unwrap();
     let s = wait_for(&t.vpn, |s| s.phase == Phase::Error).await;
-    assert!(s.message.unwrap().contains("bad login"));
+    let message = s.message.unwrap_or_default();
+    assert!(message.contains("bad login"), "{message}");
     assert_eq!(t.engine.network(), NetworkMode::Blocked);
     // OpenVPN was told to stop.
     tokio::time::timeout(Duration::from_secs(5), async {
