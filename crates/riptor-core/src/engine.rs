@@ -3244,7 +3244,8 @@ async fn build_session(
         peer_limit: s.peer_limit,
         concurrent_init_limit: Some(s.checks_at_once as usize),
         disable_local_service_discovery: !s.lsd || anon || vpn.is_some() || blocked,
-        client_name_and_version: anon.then(|| "BitTorrent".to_string()),
+        peer_id: Some(crate::identity::peer_id(anon)),
+        client_name_and_version: Some(crate::identity::client_name(anon)),
         ..Default::default()
     };
     let session = Session::new_with_opts(s.download_dir.clone(), opts)

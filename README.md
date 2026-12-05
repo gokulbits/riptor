@@ -360,6 +360,7 @@ The full threat model, and how to report a vulnerability privately, are in [SECU
 - Fake-release checks are heuristics. They catch common tricks, not malware.
 - On the VPN, plugins reach the web through a local proxy bound to the tunnel. A plugin that opens its own sockets would bypass it.
 - Web seeds are skipped while a SOCKS5 proxy or anonymous mode is on, since they'd bypass it.
+- Anonymous mode sends a random peer ID and no client name or User-Agent, but how a client behaves on the wire can still hint at which one it is.
 - The update check uses its own connection and never goes through the VPN. The ledger shows it.
 - What peers claim to see can be made up, so the swarm check needs several unrelated sources.
 - Metered state and network names come from Windows or NetworkManager (`busctl`). Without them a network counts as untrusted.

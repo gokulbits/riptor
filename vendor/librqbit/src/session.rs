@@ -754,8 +754,13 @@ impl Session {
                     b
                 };
 
+                // RIPTOR PATCH: an empty client name sends no User-Agent.
+                let builder = if client_name_and_version.is_empty() {
+                    builder
+                } else {
+                    builder.user_agent(&client_name_and_version)
+                };
                 builder
-                    .user_agent(&client_name_and_version)
                     .build()
                     .context("error building HTTP(S) client")?
             };

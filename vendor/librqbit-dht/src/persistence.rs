@@ -156,6 +156,14 @@ impl PersistentDht {
             let (stored_port, routing_table, peer_store) = de
                 .map(|de| (Some(de.addr.port()), Some(de.table), de.peer_store))
                 .unwrap_or((None, None, None));
+            // RIPTOR PATCH: a saved id that names the client is replaced, with the table built around it.
+            let (routing_table, peer_store) = match routing_table {
+                Some(t) if crate::dht::names_a_client(&t.id()) => {
+                    info!("DHT: replacing a node id that names the client");
+                    (None, None)
+                }
+                t => (t, peer_store),
+            };
 
             let listen_addr = dht_listen_addr(port, stored_port, ipv4_only);
             let peer_id = routing_table.as_ref().map(|r| r.id());

@@ -824,7 +824,7 @@ export function SettingsDialog({ onClose, initialSection = "downloads" }: { onCl
                   checked={s.anonymous_mode}
                   onChange={(v) => set({ anonymous_mode: v })}
                   label="Anonymous mode"
-                  hint="Turns off DHT, local discovery and UPnP, and hides the client name."
+                  hint="Turns off DHT, local discovery and UPnP. Peers and trackers aren't told which client this is."
                 />
               </Group>
               <TrustedNetworks s={s} set={set} />

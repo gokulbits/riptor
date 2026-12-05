@@ -29,9 +29,7 @@ use futures::{
 use leaky_bucket::RateLimiter;
 use librqbit_core::{
     compact_ip::{CompactSerialize, CompactSerializeFixedLen},
-    crate_version,
     hash_id::Id20,
-    peer_id::generate_azereus_style,
     spawn_utils::{spawn, spawn_with_cancel},
 };
 use librqbit_dualstack_sockets::{BindDevice, UdpSocket};
@@ -1277,6 +1275,20 @@ impl DhtWorker {
     }
 }
 
+// RIPTOR PATCH: node ids are random, so they don't name the client.
+pub fn random_node_id() -> Id20 {
+    let mut id = Id20::new(rand::random());
+    if names_a_client(&id) {
+        id.0[0] = b'0';
+    }
+    id
+}
+
+/// True for ids shaped like "-XY1234-…", which older versions used.
+pub fn names_a_client(id: &Id20) -> bool {
+    id.0[0] == b'-' && id.0[7] == b'-'
+}
+
 #[derive(Default)]
 pub struct DhtConfig<'a> {
     pub peer_id: Option<Id20>,
@@ -1329,7 +1341,7 @@ impl DhtState {
 
             let peer_id = config
                 .peer_id
-                .unwrap_or_else(|| generate_azereus_style(*b"rQ", crate_version!()));
+                .unwrap_or_else(random_node_id);
             info!("starting up DHT with peer id {:?}", peer_id);
             let bootstrap_addrs = config
                 .bootstrap_addrs

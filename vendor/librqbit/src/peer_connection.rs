@@ -339,7 +339,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         if supports_extended {
             let mut my_extended = ExtendedHandshake::new();
-            my_extended.v = Some(ByteBuf(self.handler.client_name_and_version().as_bytes()));
+            // RIPTOR PATCH: an empty client name sends no `v`.
+            let name = self.handler.client_name_and_version();
+            if !name.is_empty() {
+                my_extended.v = Some(ByteBuf(name.as_bytes()));
+            }
             my_extended.yourip = Some(self.addr.ip().into());
             self.handler
                 .update_my_extended_handshake(&mut my_extended)

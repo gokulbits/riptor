@@ -14,7 +14,9 @@ use std::time::Duration;
 pub use error::{Error, Result};
 
 pub use crate::dht::DhtStats;
-pub use crate::dht::{DhtConfig, DhtState, RequestPeersStream};
+pub use crate::dht::{
+    DhtConfig, DhtState, RequestPeersStream, names_a_client, random_node_id,
+};
 pub use librqbit_core::hash_id::Id20;
 pub use persistence::{DhtPersistenceConfig, PersistentDht, dht_listen_addr};
 
