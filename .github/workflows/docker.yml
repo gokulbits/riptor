@@ -69,6 +69,7 @@ jobs:
           # riptord dropped to PUID and owns its data.
           [ "$(docker exec riptor stat -c %u /proc/1)" = 1000 ]
           [ "$(docker exec riptor stat -c %u /config/settings.json)" = 1000 ]
+          # grep -q stops reading at its first match, which fails the pipe (SIGPIPE) under pipefail.
           url=https://127.0.0.1:18080/api/v2
           for _ in $(seq 1 15); do curl -sk -o /dev/null "$url/app/version" && break; sleep 1; done
           [ "$(curl -sk -c jar --data-urlencode username=admin --data-urlencode password=wrong-password "$url/auth/login")" != "Ok." ]
@@ -76,9 +77,9 @@ jobs:
           curl -fsSk -b jar "$url/app/version"
           curl -fsSk -b jar "$url/torrents/info"
           # The web interface, search engines and RSS are all there.
-          curl -fsSk https://127.0.0.1:18080/ | grep -q "web/app.js"
-          curl -fsSk -b jar "$url/search/plugins" | grep -q archive
-          curl -fsSk -b jar "$url/rss/items" | grep -q "{"
+          curl -fsSk https://127.0.0.1:18080/ | grep "web/app.js" >/dev/null
+          curl -fsSk -b jar "$url/search/plugins" | grep archive >/dev/null
+          curl -fsSk -b jar "$url/rss/items" | grep "{" >/dev/null
           [ "$(curl -sk -o /dev/null -w '%{http_code}' "$url/rss/items")" = 403 ]
           docker stop -t 30 riptor
           [ "$(docker inspect -f '{{.State.ExitCode}}' riptor)" = 0 ] || { docker logs riptor; exit 1; }
@@ -86,7 +87,7 @@ jobs:
           # No password given: one is made and logged once.
           docker run -d --name fresh --health-interval 3s riptor:test
           wait_healthy fresh
-          docker logs fresh 2>&1 | grep -q "Riptor made one"
+          docker logs fresh 2>&1 | grep "Riptor made one" >/dev/null
           docker restart fresh
           wait_healthy fresh
           [ "$(docker logs fresh 2>&1 | grep -c "Riptor made one")" = 1 ]
@@ -110,11 +111,11 @@ jobs:
             docker exec vpn sh -c 'grep -qx openvpn /proc/[0-9]*/comm' 2>/dev/null && break
             sleep 2
           done
-          docker logs vpn 2>&1 | grep -q "serving user 1000"
+          docker logs vpn 2>&1 | grep "serving user 1000" >/dev/null
           docker exec vpn riptor-cli vpn status | tee status.txt
           grep -q "kill switch      on (torrents are held)" status.txt
-          docker exec vpn riptor-cli vpn profiles | grep -q "saved"
-          docker exec vpn riptor-cli stats | grep -q "network   blocked"
+          docker exec vpn riptor-cli vpn profiles | grep "saved" >/dev/null
+          docker exec vpn riptor-cli stats | grep "network   blocked" >/dev/null
           # OpenVPN runs as root; riptord and the management socket belong to PUID.
           pid=$(docker exec vpn sh -c 'grep -lx openvpn /proc/[0-9]*/comm | head -n1 | cut -d/ -f3')
           [ "$(docker exec vpn stat -c %u "/proc/$pid")" = 0 ]
