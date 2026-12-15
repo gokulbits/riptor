@@ -3,6 +3,7 @@ name = "riptor-vpn"
 description = "App-only VPN for Riptor: profile sanitizing, OpenVPN management, NAT-PMP"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -12,8 +13,8 @@ thiserror.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-keyring = { version = "3", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
-getrandom = "0.3"
+keyring = "4"
+getrandom = "0.4"
 tracing.workspace = true
 
 [dev-dependencies]

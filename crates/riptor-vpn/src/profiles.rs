@@ -1,5 +1,5 @@
-//! Saved profiles: sanitized config on disk, secrets in the OS credential store.
-//! They only meet in [`ProfileStore::materialize`], right before connecting.
+//! Saved profiles: sanitized config on disk, secrets in the OS credential store (or, headless,
+//! an owner-only file). They only meet in [`ProfileStore::materialize`], right before connecting.
 
 use std::path::{Path, PathBuf};
 
@@ -47,22 +47,130 @@ fn entry(id: &str, what: &str) -> anyhow::Result<keyring::Entry> {
     Ok(keyring::Entry::new(SERVICE, &format!("vpn:{id}:{what}"))?)
 }
 
-fn store_secret(id: &str, what: &str, value: &str) -> anyhow::Result<()> {
-    entry(id, what)?
-        .set_password(value)
-        .map_err(|e| anyhow::anyhow!("could not save to the system credential store: {e}"))
+/// Longest secrets file read; a few profiles' keys take a few KiB.
+const MAX_SECRETS_FILE: u64 = 1024 * 1024;
+
+type SecretMap = std::collections::BTreeMap<String, String>;
+
+/// The OS credential store, or an owner-only file where there is none.
+enum Secrets {
+    Keyring,
+    File {
+        path: PathBuf,
+        lock: std::sync::Mutex<()>,
+    },
 }
 
-fn secret(id: &str, what: &str) -> anyhow::Result<String> {
-    entry(id, what)?
-        .get_password()
-        .map_err(|e| anyhow::anyhow!("missing from the system credential store ({what}): {e}"))
+fn read_secret_file(path: &Path) -> anyhow::Result<SecretMap> {
+    use std::io::Read;
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SecretMap::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut text = Vec::new();
+    f.take(MAX_SECRETS_FILE + 1).read_to_end(&mut text)?;
+    ensure!(
+        text.len() as u64 <= MAX_SECRETS_FILE,
+        "{} is too large",
+        path.display()
+    );
+    serde_json::from_slice(&text).with_context(|| format!("{} is damaged", path.display()))
 }
 
-fn delete_secret(id: &str, what: &str) {
-    if let Ok(e) = entry(id, what) {
-        let _ = e.delete_credential();
+fn write_secret_file(path: &Path, map: &SecretMap) -> anyhow::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(&serde_json::to_vec_pretty(map)?)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+impl Secrets {
+    fn set(&self, id: &str, what: &str, value: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Keyring => entry(id, what)?
+                .set_password(value)
+                .map_err(|e| anyhow::anyhow!("could not save to the system credential store: {e}")),
+            Self::File { path, lock } => {
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map = read_secret_file(path)?;
+                map.insert(format!("vpn:{id}:{what}"), value.to_string());
+                write_secret_file(path, &map)
+                    .map_err(|e| anyhow::anyhow!("could not save to {}: {e}", path.display()))
+            }
+        }
+    }
+
+    fn get(&self, id: &str, what: &str) -> anyhow::Result<String> {
+        match self {
+            Self::Keyring => entry(id, what)?.get_password().map_err(|e| {
+                anyhow::anyhow!("missing from the system credential store ({what}): {e}")
+            }),
+            Self::File { path, lock } => {
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                read_secret_file(path)?
+                    .remove(&format!("vpn:{id}:{what}"))
+                    .ok_or_else(|| anyhow::anyhow!("not saved yet ({what})"))
+            }
+        }
+    }
+
+    fn delete(&self, id: &str, whats: &[String]) {
+        match self {
+            Self::Keyring => {
+                for what in whats {
+                    if let Ok(e) = entry(id, what) {
+                        let _ = e.delete_credential();
+                    }
+                }
+            }
+            Self::File { path, lock } => {
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(mut map) = read_secret_file(path) {
+                    let before = map.len();
+                    for what in whats {
+                        map.remove(&format!("vpn:{id}:{what}"));
+                    }
+                    if map.len() != before {
+                        let _ = write_secret_file(path, &map);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A profile file's name (for the profile) and contents, read no further than a profile may be.
+pub fn read_profile_file(path: &Path) -> anyhow::Result<(String, Vec<u8>)> {
+    use std::io::Read;
+    let file =
+        std::fs::File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "{} is not a file",
+        path.display()
+    );
+    // One byte over the limit so the parser rejects it.
+    let mut bytes = Vec::new();
+    file.take(ovpn::MAX_PROFILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "VPN".into());
+    Ok((name, bytes))
 }
 
 fn now() -> u64 {
@@ -74,13 +182,32 @@ fn now() -> u64 {
 
 pub struct ProfileStore {
     dir: PathBuf,
+    secrets: Secrets,
 }
 
 impl ProfileStore {
+    /// Secrets in the OS credential store.
     pub fn new(data_dir: &Path) -> anyhow::Result<Self> {
+        Self::open(data_dir, Secrets::Keyring)
+    }
+
+    /// Secrets in `<data>/vpn/secrets.json`, readable by its owner only, for servers and
+    /// containers that have no credential store.
+    pub fn with_secret_file(data_dir: &Path) -> anyhow::Result<Self> {
+        let path = data_dir.join("vpn").join("secrets.json");
+        Self::open(
+            data_dir,
+            Secrets::File {
+                path,
+                lock: std::sync::Mutex::new(()),
+            },
+        )
+    }
+
+    fn open(data_dir: &Path, secrets: Secrets) -> anyhow::Result<Self> {
         let dir = data_dir.join("vpn").join("profiles");
         std::fs::create_dir_all(&dir)?;
-        Ok(Self { dir })
+        Ok(Self { dir, secrets })
     }
 
     fn path(&self, id: &str) -> anyhow::Result<PathBuf> {
@@ -131,10 +258,10 @@ impl ProfileStore {
             let mut psk = 0;
             for line in s.config.lines() {
                 if let Some(k) = line.strip_prefix("PrivateKey = ") {
-                    store_secret(&id, "wg-private-key", k)?;
+                    self.secrets.set(&id, "wg-private-key", k)?;
                     config.push_str(&format!("PrivateKey = {PRIVATE_KEY_SLOT}\n"));
                 } else if let Some(k) = line.strip_prefix("PresharedKey = ") {
-                    store_secret(&id, &format!("wg-psk-{psk}"), k)?;
+                    self.secrets.set(&id, &format!("wg-psk-{psk}"), k)?;
                     config.push_str(&format!("PresharedKey = {{{{riptor:psk-{psk}}}}}\n"));
                     psk += 1;
                 } else {
@@ -195,26 +322,29 @@ impl ProfileStore {
             crate::mgmt::credentials(username, password).is_some(),
             "username or password contains a line break"
         );
-        store_secret(id, "username", username)?;
-        store_secret(id, "password", password)
+        self.secrets.set(id, "username", username)?;
+        self.secrets.set(id, "password", password)
     }
 
     pub fn has_credentials(&self, id: &str) -> bool {
-        secret(id, "username").is_ok() && secret(id, "password").is_ok()
+        self.secrets.get(id, "username").is_ok() && self.secrets.get(id, "password").is_ok()
     }
 
     pub fn credentials(&self, id: &str) -> anyhow::Result<(String, String)> {
-        Ok((secret(id, "username")?, secret(id, "password")?))
+        Ok((
+            self.secrets.get(id, "username")?,
+            self.secrets.get(id, "password")?,
+        ))
     }
 
     pub fn delete(&self, id: &str) -> anyhow::Result<()> {
         let p = self.get(id)?;
-        for what in ["username", "password", "wg-private-key"] {
-            delete_secret(id, what);
-        }
-        for n in 0..16 {
-            delete_secret(id, &format!("wg-psk-{n}"));
-        }
+        let whats: Vec<String> = ["username", "password", "wg-private-key"]
+            .into_iter()
+            .map(String::from)
+            .chain((0..16).map(|n| format!("wg-psk-{n}")))
+            .collect();
+        self.secrets.delete(id, &whats);
         std::fs::remove_file(self.path(&p.id)?)?;
         Ok(())
     }
@@ -232,12 +362,15 @@ impl ProfileStore {
                 let mut out = String::new();
                 for line in p.config.lines() {
                     if line.contains(PRIVATE_KEY_SLOT) {
-                        out.push_str(&format!("PrivateKey = {}\n", secret(id, "wg-private-key")?));
+                        out.push_str(&format!(
+                            "PrivateKey = {}\n",
+                            self.secrets.get(id, "wg-private-key")?
+                        ));
                     } else if let Some(rest) = line.strip_prefix("PresharedKey = {{riptor:psk-") {
                         let n = rest.trim_end_matches("}}");
                         out.push_str(&format!(
                             "PresharedKey = {}\n",
-                            secret(id, &format!("wg-psk-{n}"))?
+                            self.secrets.get(id, &format!("wg-psk-{n}"))?
                         ));
                     } else {
                         out.push_str(line);
@@ -284,6 +417,67 @@ mod tests {
 
         s.delete(&p.id).unwrap();
         assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn secret_file_keeps_secrets_out_of_profiles() {
+        let d = tempfile::tempdir().unwrap();
+        let s = ProfileStore::with_secret_file(d.path()).unwrap();
+        let p = s.import("Provider", OVPN.as_bytes()).unwrap();
+        assert!(!s.has_credentials(&p.id));
+        s.set_credentials(&p.id, "user1", "hunter2-secret").unwrap();
+        assert!(s.has_credentials(&p.id));
+        assert_eq!(
+            s.credentials(&p.id).unwrap(),
+            ("user1".to_string(), "hunter2-secret".to_string())
+        );
+        let file = d.path().join("vpn/secrets.json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "owner only");
+        }
+        let profile_json =
+            std::fs::read_to_string(d.path().join("vpn/profiles").join(format!("{}.json", p.id)))
+                .unwrap();
+        assert!(!profile_json.contains("hunter2"));
+
+        // A restart finds them again.
+        let again = ProfileStore::with_secret_file(d.path()).unwrap();
+        assert!(again.has_credentials(&p.id));
+
+        s.delete(&p.id).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn secret_file_holds_wireguard_keys() {
+        let key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+        let peer = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
+        let conf = format!(
+            "[Interface]\nPrivateKey = {key}\nAddress = 10.2.0.2/32\n\n[Peer]\nPublicKey = {peer}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.1:51820\n"
+        );
+        let d = tempfile::tempdir().unwrap();
+        let s = ProfileStore::with_secret_file(d.path()).unwrap();
+        let p = s.import("wg", conf.as_bytes()).unwrap();
+        assert!(!p.config.contains(key));
+        assert!(std::fs::read_to_string(d.path().join("vpn/secrets.json"))
+            .unwrap()
+            .contains(key));
+        if wg::app_only_supported() {
+            assert!(s.materialize(&p.id).unwrap().contains(key));
+        }
+    }
+
+    #[test]
+    fn damaged_secret_file_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let s = ProfileStore::with_secret_file(d.path()).unwrap();
+        let p = s.import("Provider", OVPN.as_bytes()).unwrap();
+        std::fs::write(d.path().join("vpn/secrets.json"), b"{not json").unwrap();
+        assert!(!s.has_credentials(&p.id));
+        assert!(s.set_credentials(&p.id, "u", "p").is_err());
     }
 
     #[test]

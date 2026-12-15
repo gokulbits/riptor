@@ -54,7 +54,7 @@ impl Api {
         let scheme = if https { "https" } else { "http" };
         Self {
             base: format!("{scheme}://{addr}/api/v2/"),
-            http: reqwest::Client::builder()
+            http: riptor_net::http()
                 .danger_accept_invalid_certs(true)
                 .timeout(Duration::from_secs(20))
                 .build()
@@ -487,7 +487,7 @@ async fn options_from_the_settings() {
         .await
         .unwrap();
     let base = format!("http://{}/api/v2/", server.addr);
-    let http = reqwest::Client::new();
+    let http = riptor_net::http().build().unwrap();
     let get = |path: &str| http.get(format!("{base}{path}"));
 
     // The API key works without logging in; a wrong one doesn't.

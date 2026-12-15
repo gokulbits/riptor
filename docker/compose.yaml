@@ -8,6 +8,11 @@ services:
     container_name: riptor
     init: true
     restart: unless-stopped
+    # For the VPN: the tunnel needs these two. Only Riptor's own connections use it.
+    # cap_add:
+    #   - NET_ADMIN
+    # devices:
+    #   - /dev/net/tun
     environment:
       PUID: "1000"
       PGID: "1000"
@@ -20,6 +25,11 @@ services:
       # RIPTOR_WEBUI_TRUSTED_PROXIES: 172.16.0.0/12
       # RIPTOR_INCOMPLETE_DIR: /downloads/incomplete
       # RIPTOR_WATCH_DIR: /watch
+      # Your VPN provider's OpenVPN profile; connects at every start, kill switch on.
+      # RIPTOR_VPN_CONFIG: /config/vpn.ovpn
+      # RIPTOR_VPN_USERNAME: openvpn-username
+      # RIPTOR_VPN_PASSWORD_FILE: /run/secrets/vpn_password
+      # RIPTOR_VPN_PORT_FORWARDING: "on"
     volumes:
       - ./config:/config
       - ./downloads:/downloads

@@ -148,7 +148,7 @@ pub fn load_pem(cert: &Path, key: &Path) -> anyhow::Result<Cert> {
 
 pub fn tls_acceptor(cert: &Cert) -> anyhow::Result<TlsAcceptor> {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()

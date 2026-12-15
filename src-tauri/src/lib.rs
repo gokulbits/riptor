@@ -248,10 +248,23 @@ pub fn run() {
                             }
                             Err(e) => error!("search failed to start: {e:#}"),
                         }
-                        match vpn::VpnManager::new(handle.clone(), engine.clone(), &data_dir_vpn) {
+                        let h = handle.clone();
+                        let started = riptor_vpn::profiles::ProfileStore::new(&data_dir_vpn)
+                            .and_then(|store| {
+                                vpn::VpnManager::new(
+                                    engine.clone(),
+                                    &data_dir_vpn,
+                                    store,
+                                    vpn::Elevated::new(&data_dir_vpn),
+                                    move |s: &vpn::VpnStatus| {
+                                        let _ = h.emit("riptor://vpn", s.clone());
+                                    },
+                                )
+                            });
+                        match started {
                             Ok(v) => {
                                 let _ = handle.state::<AppState>().vpn.set(v.clone());
-                                v.auto_connect();
+                                tauri::async_runtime::spawn(v.auto_connect());
                             }
                             Err(e) => error!("VPN failed to start: {e:#}"),
                         }

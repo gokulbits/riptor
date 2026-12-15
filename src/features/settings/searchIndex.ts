@@ -90,7 +90,7 @@ export const ENTRIES: SettingEntry[] = [
   e("storage", "Disk cache", "Disk space allocation", "preallocate sparse full fragmentation"),
   e("storage", "Disk cache", "Torrents to check at once", "hash check recheck parallel verification hdd ssd"),
 
-  e("privacy", "Privacy", "Anonymous mode", "hide client name disable dht upnp lsd"),
+  e("privacy", "Privacy", "Anonymous mode", "hide client name peer id user agent disable dht upnp lsd"),
   e("privacy", "Untrusted networks", "Require the VPN on networks I haven't trusted", "kill switch wifi trusted network public vpn required"),
   e("privacy", "IP blocklist", "Blocklist file", "ipfilter p2p dat block ip ranges"),
   e("privacy", "IP blocklist", "Blocklist URL", "ipfilter download update block list"),

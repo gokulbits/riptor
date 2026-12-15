@@ -18,7 +18,7 @@ pub fn parse(body: &[u8]) -> anyhow::Result<IpAddr> {
 }
 
 pub async fn lookup(local: Option<&riptor_net::TunnelEnd>) -> anyhow::Result<IpAddr> {
-    let mut b = reqwest::Client::builder()
+    let mut b = riptor_net::http()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))

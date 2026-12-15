@@ -87,6 +87,32 @@ const COMMANDS: &[Command] = &[
         takes_ids: true,
     },
     Command {
+        name: "vpn",
+        aliases: &[],
+        usage: "riptor-cli vpn <status|profiles|import|login|connect|disconnect|remove|set> ...",
+        about: "Controls the app-only VPN: only Riptor's connections use the tunnel. It needs the VPN service (riptor-vpn@UID on a server, or a container started with NET_ADMIN and /dev/net/tun).
+
+  status                     Shows the tunnel, the kill switch and the profile in use
+  profiles                   Lists the imported profiles
+  import FILE [--name NAME]  Imports an OpenVPN (.ovpn) or WireGuard (.conf) profile
+  login PROFILE --username NAME
+                             Saves the profile's OpenVPN sign-in; the password is read from stdin
+  connect [PROFILE]          Connects and waits until the tunnel is up or has failed
+  disconnect                 Closes the tunnel
+  remove PROFILE             Deletes a profile and its saved sign-in
+  set [--auto on|off] [--port-forwarding on|off] [--kill-switch on|off]
+
+PROFILE is a profile's id or name. Without one, connect uses the profile used last.",
+        options: &[
+            ("--name NAME", "import: what to call the profile"),
+            ("--username NAME", "login: the OpenVPN username"),
+            ("--auto ON|OFF", "set: connect when riptord starts"),
+            ("--port-forwarding ON|OFF", "set: ask the VPN for a port (NAT-PMP)"),
+            ("--kill-switch ON|OFF", "set: hold torrents while the VPN is down"),
+        ],
+        takes_ids: false,
+    },
+    Command {
         name: "shutdown",
         aliases: &[],
         usage: "riptor-cli shutdown",
@@ -179,6 +205,9 @@ pub fn parse(args: &[String], cwd: &Path) -> anyhow::Result<Parsed> {
     }
     let flag = |f: &str| flags.contains(&f);
     let value = |f: &str| values.iter().find(|(k, _)| *k == f).map(|(_, v)| v.clone());
+    if c.name == "vpn" {
+        return vpn(&words, &values, cwd).map(Parsed::Run);
+    }
     if !c.takes_ids && c.name != "add" && !words.is_empty() {
         bail!(
             "{} takes no arguments; see riptor-cli {} --help",
@@ -231,6 +260,95 @@ pub fn parse(args: &[String], cwd: &Path) -> anyhow::Result<Parsed> {
         "shutdown" => Request::Shutdown,
         _ => unreachable!("every command is handled"),
     }))
+}
+
+fn on_off(flag: &str, v: &str) -> anyhow::Result<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "on" | "yes" | "true" | "1" => Ok(true),
+        "off" | "no" | "false" | "0" => Ok(false),
+        _ => bail!("{flag} takes on or off"),
+    }
+}
+
+/// The password of `vpn login` is filled in afterwards, from stdin, so it never sits in argv.
+fn vpn(words: &[String], values: &[(&str, String)], cwd: &Path) -> anyhow::Result<Request> {
+    let value = |f: &str| values.iter().find(|(k, _)| *k == f).map(|(_, v)| v.clone());
+    let allowed: &[&str] = match words.first().map(String::as_str) {
+        Some("import") => &["--name"],
+        Some("login") => &["--username"],
+        Some("set") => &["--auto", "--port-forwarding", "--kill-switch"],
+        _ => &[],
+    };
+    if let Some((f, _)) = values.iter().find(|(f, _)| !allowed.contains(f)) {
+        bail!("{f} doesn't go with this; see riptor-cli vpn --help");
+    }
+    let one = |what: &str| -> anyhow::Result<String> {
+        match &words[1..] {
+            [w] => Ok(w.clone()),
+            _ => bail!(
+                "vpn {} needs one {what}; see riptor-cli vpn --help",
+                words[0]
+            ),
+        }
+    };
+    let none = || -> anyhow::Result<()> {
+        anyhow::ensure!(
+            words.len() == 1,
+            "vpn {} takes no arguments; see riptor-cli vpn --help",
+            words[0]
+        );
+        Ok(())
+    };
+    Ok(match words.first().map(String::as_str) {
+        None => bail!("vpn needs a subcommand; see riptor-cli vpn --help"),
+        Some("status") => {
+            none()?;
+            Request::VpnStatus
+        }
+        Some("profiles") => {
+            none()?;
+            Request::VpnProfiles
+        }
+        Some("import") => Request::VpnImport {
+            file: cwd.join(one("profile file")?),
+            name: value("--name"),
+        },
+        Some("login") => Request::VpnLogin {
+            profile: one("profile")?,
+            username: value("--username")
+                .context("vpn login needs --username; the password is read from stdin")?,
+            password: String::new(),
+        },
+        Some("connect") => Request::VpnConnect {
+            profile: match &words[1..] {
+                [] => None,
+                [p] => Some(p.clone()),
+                _ => bail!("vpn connect takes at most one profile"),
+            },
+        },
+        Some("disconnect") => {
+            none()?;
+            Request::VpnDisconnect
+        }
+        Some("remove") | Some("rm") => Request::VpnRemove {
+            profile: one("profile")?,
+        },
+        Some("set") => {
+            none()?;
+            let get = |f: &str| value(f).map(|v| on_off(f, &v)).transpose();
+            let r = Request::VpnSet {
+                auto_connect: get("--auto")?,
+                port_forwarding: get("--port-forwarding")?,
+                kill_switch: get("--kill-switch")?,
+            };
+            anyhow::ensure!(
+                !values.is_empty(),
+                "vpn set needs --auto, --port-forwarding or --kill-switch"
+            );
+            r
+        }
+        Some(other) => bail!("{other} isn't a vpn subcommand; see riptor-cli vpn --help"),
+    })
 }
 
 #[cfg(test)]
@@ -357,6 +475,70 @@ mod tests {
                 delete_files: true,
             }
         );
+    }
+
+    #[test]
+    fn vpn_subcommands_build_requests() {
+        assert_eq!(request(&["vpn", "status"]), Request::VpnStatus);
+        assert_eq!(request(&["vpn", "profiles"]), Request::VpnProfiles);
+        assert_eq!(
+            request(&["vpn", "import", "nl.ovpn", "--name", "Home NL"]),
+            Request::VpnImport {
+                file: PathBuf::from("/home/me").join("nl.ovpn"),
+                name: Some("Home NL".into()),
+            }
+        );
+        assert_eq!(
+            request(&["vpn", "login", "Home NL", "--username", "me"]),
+            Request::VpnLogin {
+                profile: "Home NL".into(),
+                username: "me".into(),
+                password: String::new(),
+            }
+        );
+        assert_eq!(
+            request(&["vpn", "connect"]),
+            Request::VpnConnect { profile: None }
+        );
+        assert_eq!(
+            request(&["vpn", "connect", "0123456789abcdef"]),
+            Request::VpnConnect {
+                profile: Some("0123456789abcdef".into())
+            }
+        );
+        assert_eq!(request(&["vpn", "disconnect"]), Request::VpnDisconnect);
+        assert_eq!(
+            request(&["vpn", "rm", "x"]),
+            Request::VpnRemove {
+                profile: "x".into()
+            }
+        );
+        assert_eq!(
+            request(&["vpn", "set", "--kill-switch", "on", "--auto", "OFF"]),
+            Request::VpnSet {
+                auto_connect: Some(false),
+                port_forwarding: None,
+                kill_switch: Some(true),
+            }
+        );
+        let help = help_text(&["vpn", "--help"]);
+        assert!(help.contains("password is read from stdin"));
+        assert!(help.contains("--kill-switch ON|OFF"));
+    }
+
+    #[test]
+    fn vpn_mistakes_say_what_is_wrong() {
+        assert!(error(&["vpn"]).contains("needs a subcommand"));
+        assert!(error(&["vpn", "fly"]).contains("fly isn't a vpn subcommand"));
+        assert!(error(&["vpn", "status", "extra"]).contains("takes no arguments"));
+        assert!(error(&["vpn", "import"]).contains("needs one profile file"));
+        assert!(error(&["vpn", "login", "x"]).contains("needs --username"));
+        // A password on the command line would show up in `ps`.
+        assert!(error(&["vpn", "login", "x", "--password", "pw"]).contains("no option --password"));
+        assert!(error(&["vpn", "connect", "a", "b"]).contains("at most one"));
+        assert!(error(&["vpn", "set"]).contains("needs --auto"));
+        assert!(error(&["vpn", "set", "--auto", "maybe"]).contains("on or off"));
+        assert!(error(&["vpn", "status", "--username", "me"]).contains("doesn't go with this"));
     }
 
     #[test]

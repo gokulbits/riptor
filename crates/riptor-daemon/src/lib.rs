@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod cli;
 pub mod env;
+#[cfg(unix)]
+pub mod vpn;
 
 /// One request per line; longer lines are refused.
 pub const MAX_LINE: usize = 64 * 1024;
@@ -39,8 +41,37 @@ pub enum Request {
         ids: Vec<String>,
         order: PieceOrder,
     },
+    VpnStatus,
+    VpnProfiles,
+    /// A profile file, read by the daemon.
+    VpnImport {
+        file: PathBuf,
+        name: Option<String>,
+    },
+    /// The OpenVPN username and password a profile signs in with.
+    VpnLogin {
+        profile: String,
+        username: String,
+        password: String,
+    },
+    /// The profile used last, or the only one ready, when none is named.
+    VpnConnect {
+        profile: Option<String>,
+    },
+    VpnDisconnect,
+    VpnRemove {
+        profile: String,
+    },
+    VpnSet {
+        auto_connect: Option<bool>,
+        port_forwarding: Option<bool>,
+        kill_switch: Option<bool>,
+    },
     Shutdown,
 }
+
+/// The daemon reads no more of a VPN profile file than a profile may hold.
+pub const MAX_PROFILE_FILE: u64 = riptor_vpn::ovpn::MAX_PROFILE_BYTES as u64;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Response {

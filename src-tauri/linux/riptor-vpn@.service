@@ -1,0 +1,19 @@
+# The VPN service for headless Riptor. The instance is the user id riptord runs as:
+#   sudo systemctl enable --now riptor-vpn@$(id -u)
+[Unit]
+Description=Riptor VPN service for user %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Root, so OpenVPN can make the tunnel; it answers only user %i.
+ExecStart=/usr/bin/riptor-vpn-helper serve --uid %i
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL
+
+[Install]
+WantedBy=multi-user.target

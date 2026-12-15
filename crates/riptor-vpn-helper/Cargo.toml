@@ -3,6 +3,7 @@ name = "riptor-vpn-helper"
 description = "Riptor's privileged VPN helper: starts OpenVPN with a re-validated, app-only config"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -13,9 +14,13 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 riptor-vpn = { path = "../riptor-vpn" }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"] }
 
 [target.'cfg(windows)'.dependencies]
-winreg = "0.55"
+winreg = "0.56"
 
 [build-dependencies]
 tauri-winres = "0.3"

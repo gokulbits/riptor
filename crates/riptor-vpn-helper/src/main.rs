@@ -1,8 +1,11 @@
-//! Elevated VPN helper: `openvpn <config> <port|unix> <password-file> <alive-lock>` or `wireguard <config>` (Linux).
+//! Elevated VPN helper: `openvpn <config> <port|unix> <password-file> <alive-lock>`,
+//! `wireguard <config>` (Linux), or `serve --uid <uid>` (Linux: the VPN service for riptord).
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod serve;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -12,16 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, ensure};
-
-/// stderr isn't visible through UAC, so errors are exit codes.
-mod code {
-    pub const USAGE: i32 = 2;
-    pub const BAD_CONFIG: i32 = 3;
-    pub const NO_OPENVPN: i32 = 4;
-    pub const START_FAILED: i32 = 5;
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub const NO_WIREGUARD: i32 = 6;
-}
+use riptor_vpn::service::code;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,10 +23,14 @@ fn main() {
         Some("openvpn") if args.len() == 5 => openvpn(&args[1], &args[2], &args[3], &args[4]),
         #[cfg(target_os = "linux")]
         Some("wireguard") if args.len() == 2 => wireguard(&args[1]),
+        #[cfg(target_os = "linux")]
+        Some("serve") if args.len() == 3 && args[1] == "--uid" => serve::run(&args[2]),
         _ => {
             eprintln!(
                 "usage: riptor-vpn-helper openvpn <config> <management-port | unix> <password-file> <alive-lock>"
             );
+            #[cfg(target_os = "linux")]
+            eprintln!("       riptor-vpn-helper serve --uid <uid>");
             std::process::exit(code::USAGE);
         }
     };
@@ -68,14 +66,7 @@ enum Mgmt {
 fn wireguard(config: &str) -> Res {
     let raw =
         read_small(config, riptor_vpn::wg::MAX_PROFILE_BYTES).map_err(fail(code::BAD_CONFIG))?;
-    let sanitized = riptor_vpn::wg::sanitize(&raw).map_err(|e| (code::BAD_CONFIG, e.into()))?;
-    let exe = linux::wg_quick().ok_or_else(|| {
-        (
-            code::NO_WIREGUARD,
-            anyhow::anyhow!("wg-quick is not installed"),
-        )
-    })?;
-    linux::wireguard(&sanitized.config, &exe).map_err(|e| (code::START_FAILED, anyhow::anyhow!(e)))
+    linux::start_wireguard(&raw, linux::announce_up, linux::wait_for_stdin_close)
 }
 
 /// Riptor keeps this file locked while it runs.
@@ -87,10 +78,9 @@ fn openvpn(config: &str, port: &str, pw_file: &str, alive: &str) -> Res {
         #[cfg(target_os = "linux")]
         "unix" => {
             let uid = linux::caller_uid().map_err(|e| (code::USAGE, anyhow::anyhow!(e)))?;
-            linux::socket_dir(uid).map_err(|e| (code::START_FAILED, e.into()))?;
             Mgmt::Unix {
                 uid,
-                path: linux::socket_path(uid),
+                path: riptor_vpn::service::mgmt_path(uid),
             }
         }
         p => Mgmt::Tcp(
@@ -102,20 +92,46 @@ fn openvpn(config: &str, port: &str, pw_file: &str, alive: &str) -> Res {
     };
     let raw =
         read_small(config, riptor_vpn::ovpn::MAX_PROFILE_BYTES).map_err(fail(code::BAD_CONFIG))?;
-    let sanitized = riptor_vpn::ovpn::sanitize(&raw).map_err(|e| (code::BAD_CONFIG, e.into()))?;
     let password = String::from_utf8(read_small(pw_file, 256).map_err(fail(code::USAGE))?)
         .map_err(|_| (code::USAGE, anyhow::anyhow!("password file is not text")))?;
-    let password = password.trim();
+    run_openvpn(&raw, password.trim(), mgmt, lock_released(alive), || {})
+}
+
+fn check_mgmt_password(password: &str) -> Res {
     if password.len() < 16 || !password.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err((
             code::USAGE,
             anyhow::anyhow!("weak or malformed management password"),
         ));
     }
+    Ok(())
+}
+
+/// Starts OpenVPN with a re-sanitized config, calls `ready` once its management interface is
+/// there, and runs until OpenVPN exits or `gone` is set.
+fn run_openvpn(
+    raw: &[u8],
+    password: &str,
+    mgmt: Mgmt,
+    gone: Arc<AtomicBool>,
+    ready: impl FnOnce(),
+) -> Res {
+    check_mgmt_password(password)?;
+    let sanitized = riptor_vpn::ovpn::sanitize(raw).map_err(|e| (code::BAD_CONFIG, e.into()))?;
+    #[cfg(target_os = "linux")]
+    if let Mgmt::Unix { uid, .. } = &mgmt {
+        linux::socket_dir(*uid).map_err(|e| (code::START_FAILED, e.into()))?;
+    }
 
     let exe = openvpn_exe().map_err(fail(code::NO_OPENVPN))?;
     let dir = private_dir().map_err(fail(code::START_FAILED))?;
-    stop_previous(&dir, &exe);
+    let pid_file = dir.join(match &mgmt {
+        // One per user, so two users' services don't stop each other's tunnels.
+        #[cfg(target_os = "linux")]
+        Mgmt::Unix { uid, .. } => format!("openvpn-{uid}.pid"),
+        Mgmt::Tcp(_) => "openvpn.pid".to_string(),
+    });
+    stop_previous(&pid_file, &exe);
     let tag = std::process::id().to_string();
     let cfg_path = dir.join(format!("riptor-{tag}.ovpn"));
     let pw_path = dir.join(format!("riptor-{tag}.pw"));
@@ -150,34 +166,36 @@ fn openvpn(config: &str, port: &str, pw_file: &str, alive: &str) -> Res {
         // CREATE_NO_WINDOW; not detached, so it stays under Riptor in Task Manager.
         cmd.creation_flags(0x0800_0000);
     }
-    let cleanup = |dir: &Path| {
+    let cleanup = || {
         let _ = std::fs::remove_file(&pw_path);
         let _ = std::fs::remove_file(&cfg_path);
-        let _ = std::fs::remove_file(dir.join(PID_FILE));
+        let _ = std::fs::remove_file(&pid_file);
     };
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            cleanup(&dir);
+            cleanup();
             return Err((code::START_FAILED, anyhow::anyhow!("starting OpenVPN: {e}")));
         }
     };
-    let _ = std::fs::write(dir.join(PID_FILE), child.id().to_string());
+    let _ = std::fs::write(&pid_file, child.id().to_string());
 
     #[cfg(target_os = "linux")]
     if let Mgmt::Unix { uid, path } = &mgmt {
         if let Err(e) = linux::claim_socket(path, *uid, Duration::from_secs(15)) {
             let _ = child.kill();
             let _ = child.wait();
-            cleanup(&dir);
+            cleanup();
             return Err((code::START_FAILED, e.into()));
         }
     }
+    ready();
 
-    let status = supervise(&mut child, alive);
-    cleanup(&dir);
+    let status = supervise(&mut child, &gone);
+    cleanup();
     match status {
         Ok(s) if s.success() => Ok(()),
+        Ok(_) if gone.load(Ordering::SeqCst) => Ok(()),
         Ok(s) => Err((
             code::START_FAILED,
             anyhow::anyhow!("OpenVPN exited with {s}"),
@@ -186,27 +204,51 @@ fn openvpn(config: &str, port: &str, pw_file: &str, alive: &str) -> Res {
     }
 }
 
-/// Runs until OpenVPN exits, and stops it if Riptor goes away first.
-fn supervise(child: &mut Child, alive: File) -> std::io::Result<std::process::ExitStatus> {
+/// Set once Riptor releases its lock, which the OS does even if Riptor crashes.
+fn lock_released(alive: File) -> Arc<AtomicBool> {
     let gone = Arc::new(AtomicBool::new(false));
-    {
-        let gone = gone.clone();
-        // Riptor holds an exclusive lock for as long as it runs; the OS drops it even on a crash.
-        std::thread::spawn(move || {
-            let _ = alive.lock_shared();
-            gone.store(true, Ordering::SeqCst);
-        });
-    }
+    let flag = gone.clone();
+    std::thread::spawn(move || {
+        let _ = alive.lock_shared();
+        flag.store(true, Ordering::SeqCst);
+    });
+    gone
+}
+
+/// Runs until OpenVPN exits, and stops it if Riptor goes away first.
+fn supervise(child: &mut Child, gone: &AtomicBool) -> std::io::Result<std::process::ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
         if gone.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            return child.wait();
+            return stop(child);
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// Asks OpenVPN to finish first where that's possible, so it takes its routes down itself.
+fn stop(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    {
+        let asked = Command::new("/bin/kill")
+            .args(["-TERM", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if asked {
+            for _ in 0..25 {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    let _ = child.kill();
+    child.wait()
 }
 
 /// Riptor's lock file: a plain file, never a link.
@@ -221,15 +263,12 @@ fn open_alive(p: &str) -> anyhow::Result<File> {
     Ok(File::open(path)?)
 }
 
-const PID_FILE: &str = "openvpn.pid";
-
-/// The OpenVPN we started last time, if Riptor never got to stop it.
-fn stop_previous(dir: &Path, exe: &Path) {
-    let pid_file = dir.join(PID_FILE);
-    let pid = std::fs::read_to_string(&pid_file)
+/// The OpenVPN we started last time, if nobody got to stop it.
+fn stop_previous(pid_file: &Path, exe: &Path) {
+    let pid = std::fs::read_to_string(pid_file)
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok());
-    let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_file(pid_file);
     let Some(pid) = pid else { return };
     #[cfg(windows)]
     {

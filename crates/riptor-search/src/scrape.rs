@@ -304,7 +304,7 @@ impl Net {
     }
 
     fn build(allow_local: bool, tunnel: Option<Tunnel>) -> anyhow::Result<Self> {
-        let mut b = reqwest::Client::builder();
+        let mut b = riptor_net::http();
         if let Some(t) = &tunnel {
             b = t.end.http(b);
         }

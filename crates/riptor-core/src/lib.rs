@@ -10,6 +10,7 @@ pub mod dns;
 mod engine;
 pub mod geoip;
 pub mod history;
+pub mod identity;
 pub mod import;
 pub mod input;
 pub mod model;

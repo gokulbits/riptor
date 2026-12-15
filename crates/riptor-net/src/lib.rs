@@ -11,6 +11,11 @@ mod tunnel;
 
 pub use tunnel::TunnelEnd;
 
+/// The start of every Riptor HTTP client: system and environment proxies are never used.
+pub fn http() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().no_proxy()
+}
+
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { api, errorText } from "../../lib/ipc";
 import { formatBytes, formatDate, formatDuration, formatPercent, formatRatio } from "../../lib/format";
 import type { FileEntry, FilePriority, Limit, PeerInfo, PieceMap, TorrentSummary } from "../../lib/types";
-import { countryName, peerIp, sortPeers } from "./peers";
+import { countryName, flagUrl, loadFlags, peerIp, sortPeers, type Flags } from "./peers";
 import { ProgressBar, StateLabel, Tabs } from "../../components/ui";
 import { loadPref, savePref, useApp } from "../../stores/app";
 import { useVisible } from "../../lib/visible";
@@ -441,6 +441,12 @@ function Trackers({ t }: { t: TorrentSummary }) {
   );
 }
 
+function Flag({ code, flags }: { code: string; flags: Flags }) {
+  const url = flagUrl(flags, code);
+  if (!url) return <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">{code}</span>;
+  return <img src={url} alt={countryName(code)} className="inline-block h-3 w-[18px] rounded-[2px] align-middle ring-1 ring-border" draggable={false} />;
+}
+
 function Peers({ t }: { t: TorrentSummary }) {
   const [rows, setRows] = useState<PeerInfo[]>([]);
   const visible = useVisible();
@@ -470,6 +476,15 @@ function Peers({ t }: { t: TorrentSummary }) {
       (e) => toast("error", errorText(e)),
     );
   const countries = rows.some((p) => p.country);
+  const [flags, setFlags] = useState<Flags>({});
+  useEffect(() => {
+    if (!countries) return;
+    let alive = true;
+    loadFlags().then((f) => alive && setFlags(f));
+    return () => {
+      alive = false;
+    };
+  }, [countries]);
   return (
     <div>
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
@@ -505,7 +520,7 @@ function Peers({ t }: { t: TorrentSummary }) {
                 <td className="px-3 py-1 font-mono text-xs">{p.addr}</td>
                 {countries && (
                   <td className="px-2" title={p.country ? countryName(p.country) : "Unknown"}>
-                    {p.country ? <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">{p.country}</span> : <span className="text-muted">–</span>}
+                    {p.country ? <Flag code={p.country} flags={flags} /> : <span className="text-muted">–</span>}
                   </td>
                 )}
                 <td className="max-w-0 truncate px-2" title={p.client ?? undefined}>{p.client}</td>

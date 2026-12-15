@@ -206,7 +206,7 @@ pub fn client(
     let tunnel = local
         .map(|end| crate::dns::TunnelResolver::new(end, &crate::dns::SERVERS))
         .transpose()?;
-    let mut b = reqwest::Client::builder()
+    let mut b = riptor_net::http()
         .connect_timeout(Duration::from_secs(15))
         .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("Riptor/", env!("CARGO_PKG_VERSION")))

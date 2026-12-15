@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use riptor_vpn::service::{self, code};
+
+use crate::{fail, Res};
+
 /// The user pkexec ran us for. pkexec sets this; the caller can't choose it.
 pub fn caller_uid() -> Result<u32, String> {
     let uid: u32 = std::env::var("PKEXEC_UID")
@@ -18,12 +22,7 @@ pub fn caller_uid() -> Result<u32, String> {
     Ok(uid)
 }
 
-/// `/run/riptor-vpn-sock/<uid>/mgmt.sock`; Riptor computes the same path.
-pub fn socket_path(uid: u32) -> PathBuf {
-    PathBuf::from(format!("/run/riptor-vpn-sock/{uid}/mgmt.sock"))
-}
-
-fn plain_dir(dir: &Path, mode: u32) -> std::io::Result<()> {
+pub fn plain_dir(dir: &Path, mode: u32) -> std::io::Result<()> {
     if !dir.exists() {
         std::fs::DirBuilder::new().mode(mode).create(dir)?;
     }
@@ -39,12 +38,11 @@ fn plain_dir(dir: &Path, mode: u32) -> std::io::Result<()> {
 
 /// Root-owned, so the user can't swap the socket for a symlink.
 pub fn socket_dir(uid: u32) -> std::io::Result<PathBuf> {
-    let parent = Path::new("/run/riptor-vpn-sock");
-    plain_dir(parent, 0o711)?;
-    let dir = parent.join(uid.to_string());
+    plain_dir(Path::new(service::SOCKET_ROOT), 0o711)?;
+    let dir = service::user_dir(uid);
     plain_dir(&dir, 0o711)?;
     std::os::unix::fs::chown(&dir, Some(0), Some(0))?;
-    let _ = std::fs::remove_file(dir.join("mgmt.sock"));
+    let _ = std::fs::remove_file(service::mgmt_path(uid));
     Ok(dir)
 }
 
@@ -92,9 +90,41 @@ fn wg(action: &str, exe: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Stays up until stdin closes.
-pub fn wireguard(sanitized: &str, exe: &Path) -> Result<(), String> {
-    plain_dir(Path::new("/run/riptor-vpn"), 0o700).map_err(|e| e.to_string())?;
+/// The pkexec helper tells Riptor on stdout.
+pub fn announce_up() {
+    println!("up");
+    let _ = std::io::stdout().flush();
+}
+
+/// Riptor holds our stdin for as long as the tunnel should stay.
+pub fn wait_for_stdin_close() {
+    let mut line = String::new();
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    while lock.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+        line.clear();
+    }
+}
+
+/// Brings the tunnel up from an unchecked config, calls `up`, then keeps it until `hold` returns.
+pub fn start_wireguard(raw: &[u8], up: impl FnOnce(), hold: impl FnOnce()) -> Res {
+    let sanitized = riptor_vpn::wg::sanitize(raw).map_err(|e| (code::BAD_CONFIG, e.into()))?;
+    let exe = wg_quick().ok_or_else(|| {
+        (
+            code::NO_WIREGUARD,
+            anyhow::anyhow!("wg-quick is not installed"),
+        )
+    })?;
+    wireguard(&sanitized.config, &exe, up, hold).map_err(fail(code::START_FAILED))
+}
+
+fn wireguard(
+    sanitized: &str,
+    exe: &Path,
+    up: impl FnOnce(),
+    hold: impl FnOnce(),
+) -> anyhow::Result<()> {
+    plain_dir(Path::new("/run/riptor-vpn"), 0o700)?;
     // A leftover from a crash would make wg-quick refuse.
     if Path::new("/sys/class/net/riptor0").exists() {
         let _ = std::fs::write(WG_CONF, sanitized);
@@ -106,24 +136,15 @@ pub fn wireguard(sanitized: &str, exe: &Path) -> Result<(), String> {
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(WG_CONF)
-            .map_err(|e| e.to_string())?;
-        f.write_all(sanitized.as_bytes())
-            .map_err(|e| e.to_string())?;
+            .open(WG_CONF)?;
+        f.write_all(sanitized.as_bytes())?;
     }
     if !wg("up", exe) {
         let _ = std::fs::remove_file(WG_CONF);
-        return Err("wg-quick could not bring the tunnel up".into());
+        anyhow::bail!("wg-quick could not bring the tunnel up");
     }
-    println!("up");
-    let _ = std::io::stdout().flush();
-
-    let mut line = String::new();
-    let stdin = std::io::stdin();
-    let mut lock = stdin.lock();
-    while lock.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
-        line.clear();
-    }
+    up();
+    hold();
     wg("down", exe);
     let _ = std::fs::remove_file(WG_CONF);
     Ok(())
