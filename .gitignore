@@ -10,3 +10,7 @@ src-tauri/gen/schemas/
 src-tauri/binaries/
 src-tauri/windows/openvpn/
 src-tauri/python/
+
+# promo video build (large, not part of the app)
+promo/
+riptor-promo-*.mp4
