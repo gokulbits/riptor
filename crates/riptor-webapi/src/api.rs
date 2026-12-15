@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{
@@ -32,6 +33,8 @@ const MAX_PIECES: usize = 200_000;
 // Adds fetching metadata at once, and sources accepted but not finished.
 const ADDS_AT_ONCE: usize = 4;
 const MAX_ADDS_WAITING: usize = 100;
+// Nobody waits on a remote add, so give slow swarms longer than the add dialog does.
+const METADATA_WAIT: Duration = Duration::from_secs(15 * 60);
 
 pub struct Ctx {
     pub engine: Arc<Engine>,
@@ -1207,7 +1210,7 @@ async fn add_in_background(mut batch: Batch, sources: Vec<Source>, params: AddPa
 
 // Already in the list counts as done, as it does in qBittorrent.
 async fn add_one(engine: &Engine, src: Source, mut params: AddParams) -> anyhow::Result<()> {
-    let preview = engine.preview(src).await?;
+    let preview = engine.preview_within(src, METADATA_WAIT).await?;
     if preview.already_added {
         return Ok(());
     }

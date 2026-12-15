@@ -52,6 +52,8 @@ pub use swarm_ip::SwarmView;
 const TICK: Duration = Duration::from_secs(1);
 const PERSIST_EVERY_TICKS: u64 = 15;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(180);
+// Peers found while fetching metadata, handed to the torrent so it needn't look again.
+const MAX_PREVIEW_PEERS: usize = 200;
 const MAX_PENDING_PREVIEWS: usize = 32;
 const WATCH_EVERY_TICKS: u64 = 5;
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(5);
@@ -91,6 +93,7 @@ struct Pending {
     private: bool,
     findings: Vec<crate::suspicion::Finding>,
     reuse: Option<reuse::ReusePlan>,
+    peers: Vec<std::net::SocketAddr>,
     at: Instant,
 }
 
@@ -188,6 +191,16 @@ fn unix_now() -> u64 {
 
 fn kib(v: Option<u32>) -> Option<NonZeroU32> {
     v.and_then(|k| NonZeroU32::new(k.saturating_mul(1024)))
+}
+
+// librqbit skips the trackers option for magnets; the hash reaches the DHT during lookup anyway.
+fn with_trackers(magnet: &str, have: &[String], extra: &[String]) -> String {
+    let mut out = magnet.to_string();
+    for t in extra.iter().filter(|t| !have.contains(t)) {
+        out.push_str("&tr=");
+        out.extend(url::form_urlencoded::byte_serialize(t.as_bytes()));
+    }
+    out
 }
 
 fn parse_hash(s: &str) -> anyhow::Result<Id20> {
@@ -405,6 +418,11 @@ impl Engine {
 
     /// Magnets can take a while: metadata comes from peers.
     pub async fn preview(&self, src: Source) -> anyhow::Result<Preview> {
+        self.preview_within(src, METADATA_TIMEOUT).await
+    }
+
+    /// For adds nobody is waiting on, which can afford to wait longer for metadata.
+    pub async fn preview_within(&self, src: Source, wait: Duration) -> anyhow::Result<Preview> {
         let http = match &src {
             Source::Url(u) => self.web_client(u)?,
             _ => self.http.clone(),
@@ -422,7 +440,9 @@ impl Engine {
         let (add, mut trackers) = match resolved? {
             Resolved::Magnet(m) => {
                 let parsed = librqbit::Magnet::parse(&m)?;
-                (AddTorrent::from_url(m), parsed.trackers.clone())
+                let extra = self.settings.read().extra_trackers.clone();
+                let lookup = with_trackers(&m, &parsed.trackers, &extra);
+                (AddTorrent::from_url(lookup), parsed.trackers.clone())
             }
             Resolved::Bytes(b) => (AddTorrent::from_bytes(b), Vec::new()),
         };
@@ -430,12 +450,9 @@ impl Engine {
             list_only: true,
             ..Default::default()
         };
-        let resp = tokio::time::timeout(
-            METADATA_TIMEOUT,
-            self.session().add_torrent(add, Some(opts)),
-        )
-        .await
-        .context("timed out fetching torrent metadata")??;
+        let resp = tokio::time::timeout(wait, self.session().add_torrent(add, Some(opts)))
+            .await
+            .context("timed out fetching torrent metadata")??;
         let AddTorrentResponse::ListOnly(lo) = resp else {
             bail!("unexpected response while reading torrent")
         };
@@ -566,6 +583,7 @@ impl Engine {
                 findings,
                 reuse: (!duplicates.is_empty())
                     .then(|| reuse::ReusePlan::new(duplicates.clone(), &lo.info)),
+                peers: lo.seen_peers.into_iter().take(MAX_PREVIEW_PEERS).collect(),
                 at: Instant::now(),
             },
         );
@@ -671,6 +689,7 @@ impl Engine {
                 }
                 (!t.is_empty()).then_some(t)
             },
+            initial_peers: (!p.peers.is_empty()).then_some(p.peers),
             ..Default::default()
         };
         if let Err(e) = self
@@ -3348,6 +3367,26 @@ fn apply_speed_limits(l: &librqbit::limits::Limits, dl_kib: Option<u32>, ul_kib:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_trackers_reach_magnet_lookups() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let m = format!("magnet:?xt=urn:btih:{hash}&tr=udp%3A%2F%2Fa.example%3A1%2Fannounce");
+        let have = librqbit::Magnet::parse(&m).unwrap().trackers;
+        let extra = vec![
+            "udp://a.example:1/announce".to_string(),
+            "https://b.example/announce?k=1&x=2".to_string(),
+        ];
+        let out = librqbit::Magnet::parse(&with_trackers(&m, &have, &extra)).unwrap();
+        assert_eq!(
+            out.trackers,
+            vec![
+                "udp://a.example:1/announce".to_string(),
+                "https://b.example/announce?k=1&x=2".to_string(),
+            ]
+        );
+        assert_eq!(with_trackers(&m, &have, &[]), m);
+    }
 
     #[test]
     fn speed_limits_reach_the_live_limiter() {

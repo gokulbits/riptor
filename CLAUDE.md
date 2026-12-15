@@ -135,6 +135,7 @@ cargo bench -p riptor-storage
    - Renames, trackers editing, peer bans, the free-space guard, play-while-downloading, the piece map and import are done (import carries category, tags, totals, seeding time and share limits from the resume files, range-checked in `import.rs`); try import with a real client's resume folder.
    - A real-network download/seed check (e.g. Debian netinst), also with peer encryption on "require" to prove MSE/PE works with other clients (only tested between Riptor sessions). Needs the user's OK.
    - Storage download path: the benchmark now shows the store level with plain I/O (noisy; re-check on fast NVMe).
+   - Downloads reported slower than uploads (2026-12-15), cause not found from the code. Compare peer encryption "off" against "prefer" on the same real swarm; under prefer, every outgoing connection to a plain-only peer costs a failed handshake and a reconnect. Magnet adds now keep the peers found while fetching metadata (`Pending::peers` → `initial_peers`) and use the extra trackers for the lookup; remote adds wait 15 min for metadata.
 5. **Search:**
    - Test the bubblewrap sandbox on Linux.
    - Try popular community plugins against the shim (official ones work on Windows with Python 3.14).
