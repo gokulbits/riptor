@@ -40,7 +40,14 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          DOCKER_BUILDKIT=1 docker build \
+          # Only published images need full optimising, and the release run tests those before pushing.
+          fast=()
+          if [ "$GITHUB_EVENT_NAME" != release ]; then
+            fast=(--build-arg CARGO_PROFILE_RELEASE_LTO=off
+              --build-arg CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+              --build-arg CARGO_PROFILE_RELEASE_OPT_LEVEL=1)
+          fi
+          DOCKER_BUILDKIT=1 docker build "${fast[@]}" \
             --platform "linux/$ARCH" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.description=Riptor headless BitTorrent client with remote control" \
