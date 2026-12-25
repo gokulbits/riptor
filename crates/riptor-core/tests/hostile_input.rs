@@ -219,12 +219,19 @@ fn backups_refuse_garbage_and_tampering() {
     for pw in [None, Some("correct horse")] {
         let sealed = riptor_core::backup::seal(&payload, pw).unwrap();
         assert!(riptor_core::backup::open(&sealed, pw).is_ok());
-        for _ in 0..500 {
-            let m = mutate(&mut rng, &sealed);
-            if m != sealed {
-                assert!(riptor_core::backup::open(&m, pw).is_err());
+        let mut mutated: Vec<_> = (0..500).map(|_| mutate(&mut rng, &sealed)).collect();
+        mutated.retain(|m| *m != sealed);
+        // Deriving a password key is slow on purpose, so share the work between cores.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        std::thread::scope(|s| {
+            for part in mutated.chunks(mutated.len().div_ceil(threads)) {
+                s.spawn(move || {
+                    for m in part {
+                        assert!(riptor_core::backup::open(m, pw).is_err());
+                    }
+                });
             }
-        }
+        });
     }
 }
 
