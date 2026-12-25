@@ -11,8 +11,9 @@ on:
     - cron: "17 5 * * 1"
 
 concurrency:
-  # The weekly run shouldn't cancel a push run on main, or the reverse.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # The weekly run shouldn't cancel a push run on main, or the reverse. Pushes to main don't
+  # cancel each other either: a cancelled run never saves the build cache everything else uses.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -67,6 +68,10 @@ jobs:
       # Runs tests from every crate side by side; cargo test does one test program at a time.
       - name: Build tests
         run: cargo nextest run --workspace --locked --no-run
+      # Everything is built by now, so a failing test needn't cost the next run its cache.
+      - name: Keep the cache if a test fails
+        shell: bash
+        run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
       - name: Run tests
         run: cargo nextest run --workspace --locked --no-fail-fast
       # nextest skips documentation examples.
