@@ -8,6 +8,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake make perl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# The release profile's settings; CI turns them down for images it only tests.
+ARG CARGO_PROFILE_RELEASE_LTO=true
+ARG CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+ARG CARGO_PROFILE_RELEASE_OPT_LEVEL=3
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
