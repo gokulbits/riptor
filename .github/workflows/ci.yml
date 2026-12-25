@@ -131,7 +131,7 @@ jobs:
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          key: msrv
+          key: msrv-unoptimised
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Only build scripts and macros run here, so skip the dev profile's optimising.
       - run: cargo +"$MSRV" check --config 'profile.dev.package."*".opt-level=0' --workspace --all-targets --locked
