@@ -756,7 +756,7 @@ impl Engine {
             );
         }
         self.statistics.lock().torrents_added += 1;
-        // Checked on the next tick, before the queue can start it.
+        // Checked on the next tick, so a full drive shows straight away.
         *self.last_disk_check.lock() = None;
         self.persist().await?;
         info!("added {}", p.name);
@@ -2631,6 +2631,15 @@ impl Engine {
         let finished: HashSet<usize> = views.iter().filter(|v| v.finished).map(|v| v.id).collect();
         let held =
             |id: usize| hold.all.is_some() || (hold.downloads.is_some() && !finished.contains(&id));
+        // A torrent just added or resumed wasn't part of the last look at the drives.
+        let starting = actions.iter().any(|a| {
+            matches!(a, Action::Start { id } if !blocked && !held(*id) && !finished.contains(id)
+                && by_id.get(id).is_some_and(|(h, _)| !self.no_space(h)))
+        });
+        if starting {
+            *self.last_disk_check.lock() = None;
+            self.check_disk_space();
+        }
         for a in actions {
             if (blocked || held(a.id())) && matches!(a, Action::Start { .. }) {
                 continue;

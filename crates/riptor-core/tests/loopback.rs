@@ -1272,6 +1272,72 @@ async fn downloads_wait_while_the_drive_is_nearly_full() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resuming_on_a_nearly_full_drive_downloads_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let content = source.join("content");
+    make_content(&content);
+    let created = create_torrent(
+        &content,
+        CreateTorrentOptions {
+            name: Some("content"),
+            trackers: vec![],
+            piece_length: Some(256 * 1024),
+        },
+        &BlockingSpawner::new(4),
+    )
+    .await
+    .unwrap();
+    let (addr, hits) = range_server(source.clone()).await;
+    let torrent = with_url_list(
+        &created.as_bytes().unwrap(),
+        &[format!("http://{addr}/good/")],
+    );
+    let torrent_file = tmp.path().join("web.torrent");
+    std::fs::write(&torrent_file, torrent).unwrap();
+
+    let data_dir = tmp.path().join("data");
+    // More than any test machine has free.
+    let settings = Settings {
+        min_free_mib: Some(1024 * 1024),
+        ..quiet_settings(&tmp.path().join("downloads"))
+    };
+    riptor_core::state_file::save(&data_dir.join("settings.json"), &settings).unwrap();
+    let engine = Engine::start(EngineConfig { data_dir }).await.unwrap();
+    engine.allow_local_web_seeds();
+    let mut events = engine.subscribe();
+    let params = AddParams {
+        start_paused: true,
+        ..Default::default()
+    };
+    let id = engine
+        .add_direct(Source::File(torrent_file), params)
+        .await
+        .unwrap();
+    // The drive has just been looked at, and won't be again for a few seconds.
+    for _ in 0..2 {
+        wait_for(&mut events, &id, "added stopped", |t| {
+            t.state == TorrentState::Stopped
+        })
+        .await;
+    }
+    engine.resume(std::slice::from_ref(&id)).unwrap();
+    for _ in 0..3 {
+        let t = wait_for(&mut events, &id, "held for space", |t| {
+            !matches!(t.state, TorrentState::Stopped | TorrentState::Queued)
+        })
+        .await;
+        assert_eq!(t.state, TorrentState::NoSpace, "it must not start");
+    }
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "nothing may download"
+    );
+    engine.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_can_be_renamed_and_still_verify() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("source");
