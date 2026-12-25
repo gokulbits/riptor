@@ -18,6 +18,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Each new Rust empties every build cache and can add lints that fail old code, so move it by hand.
+  # The name can't start with RUST: rust-cache would put it in the cache key.
+  STABLE: "1.100.1"
+
 jobs:
   # Every job has a limit; GitHub's default is six hours.
   security:
@@ -78,6 +83,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
+          toolchain: ${{ env.STABLE }}
           components: rustfmt, clippy
       # Saving takes minutes; only main's cache gets reused, so other runs just restore it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -143,6 +149,8 @@ jobs:
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           test -n "$msrv"
           rustup toolchain install "$msrv" --profile minimal
+          # The cache key follows the default Rust, which is otherwise whatever the runner ships.
+          rustup default "$msrv"
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -194,6 +202,8 @@ jobs:
           done
           exit 1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: ${{ env.STABLE }}
       # Installers never build on main, so this cache has to be saved here to be reused.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
