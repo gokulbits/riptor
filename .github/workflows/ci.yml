@@ -61,7 +61,16 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: nextest@0.9.154
+      # Runs tests from every crate side by side; cargo test does one test program at a time.
+      - name: Build tests
+        run: cargo nextest run --workspace --locked --no-run
+      - name: Run tests
+        run: cargo nextest run --workspace --locked --no-fail-fast
+      # nextest skips documentation examples.
+      - run: cargo test --workspace --doc --locked
 
   # Beside the tests, not before them: the two share almost no build output.
   lint:
