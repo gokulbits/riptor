@@ -134,6 +134,42 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo +"$MSRV" check --workspace --all-targets --locked
 
+  # Builds the installers' dependencies on main when they change, so a release starts warm.
+  installer-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: ${{ env.STABLE }}
+      # An exact hit means nothing changed, and every step below is skipped.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: cache
+        with:
+          shared-key: bundle
+      - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+        timeout-minutes: 30
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build what the installers build
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          npm ci
+          cargo build --release --locked -p riptor-vpn-helper
+          if [ "$RUNNER_OS" = Linux ]; then cargo build --release --locked -p riptor-daemon; fi
+          npx tauri build --no-bundle -- --locked
+
   # Full-LTO builds are slow: tags and manual runs only. They run alongside the checks;
   # only the release job, which waits for every check, can put them on a release.
   bundle:
@@ -152,8 +188,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: ${{ env.STABLE }}
-      # Installers never build on main, so this cache has to be saved here to be reused.
+      # A tag's own cache can't be read by the next tag, so this one comes from installer-cache.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: bundle
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
