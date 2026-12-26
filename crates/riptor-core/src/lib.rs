@@ -46,5 +46,6 @@ pub use model::*;
 pub use network::{lan_addresses, NetworkMode, VpnBinding};
 pub use reveal::RevealTarget;
 pub use riptor_seeding::{Intent, Limit, ShareLimitAction, ShareLimits};
+pub use riptor_storage::limit_arenas;
 pub use settings::{ColumnPref, Ddns, PeerEncryption, Settings, WatchedFolder, WebUi};
 pub use stats::{Statistics, StatsReport};

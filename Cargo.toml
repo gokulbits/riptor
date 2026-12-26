@@ -47,3 +47,4 @@ librqbit-bencode = { path = "vendor/librqbit-bencode" }
 librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 librqbit-dht = { path = "vendor/librqbit-dht" }
+librqbit-lsd = { path = "vendor/librqbit-lsd" }

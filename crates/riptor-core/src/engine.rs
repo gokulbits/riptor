@@ -2696,6 +2696,9 @@ impl Engine {
         if n % 300 == 200 {
             self.queue_job(Job::StampFiles);
         }
+        if n % 300 == 100 {
+            tokio::task::spawn_blocking(riptor_storage::release_memory);
+        }
         if n % 30 == 15 && gone_from_session {
             self.queue_job(Job::RepairSession);
         }

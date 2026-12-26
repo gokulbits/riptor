@@ -14,7 +14,7 @@ pub mod store;
 
 use serde::{Deserialize, Serialize};
 
-pub use os::{free_space, total_memory};
+pub use os::{free_space, limit_arenas, release_memory, total_memory};
 pub use rqbit::{layout_for, CachedStorage, CachedStorageFactory, TorrentRoot};
 pub use store::{Shared, Store};
 
