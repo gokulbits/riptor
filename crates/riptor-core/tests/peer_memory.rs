@@ -168,7 +168,7 @@ async fn an_unfinished_torrent_forgets_incoming_peers_that_left() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_flood_of_made_up_peers_is_capped() {
+async fn a_flood_of_made_up_peers_is_capped_and_gives_way() {
     let tmp = tempfile::tempdir().unwrap();
     let t = run_torrent(tmp.path(), false, None).await;
     let mut taken = 0;
@@ -177,7 +177,17 @@ async fn a_flood_of_made_up_peers_is_capped() {
         taken += usize::from(t.live.add_peer((ip, 1).into()).unwrap());
     }
     // A little over is fine: peers changing state are briefly in neither count.
-    assert!((4000..4300).contains(&taken), "{taken} peers were taken");
+    assert!(taken >= 4000, "{taken} peers were taken");
+    assert!(known(&t.live) <= 4300, "{} are kept", known(&t.live));
+
+    // Once some have failed, a peer from the tracker still gets in.
+    until("none failed", &t.live, || {
+        t.live.stats_snapshot().peer_stats.dead > 100
+    })
+    .await;
+    for real in closed_ports(20).await {
+        assert!(t.live.add_peer(real).unwrap(), "{real} was kept out");
+    }
     assert!(known(&t.live) <= 4300);
     t.session.stop().await;
 }

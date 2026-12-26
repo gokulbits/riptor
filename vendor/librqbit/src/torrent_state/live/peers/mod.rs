@@ -83,13 +83,16 @@ impl PeerStates {
 
     pub fn add_if_not_seen(&self, addr: SocketAddr) -> Option<PeerHandle> {
         use dashmap::mapref::entry::Entry;
+        // RIPTOR PATCH: see SettledPeers. Done before taking the entry, which locks part of the map.
+        if self.states.contains_key(&addr) || self.settled.lock().contains(addr) {
+            return None;
+        }
+        if self.known() >= MAX_KNOWN_PEERS && !self.make_room() {
+            return None;
+        }
         match self.states.entry(addr) {
             Entry::Occupied(_) => None,
             Entry::Vacant(vac) => {
-                // RIPTOR PATCH: see SettledPeers.
-                if self.known() >= MAX_KNOWN_PEERS || self.settled.lock().contains(addr) {
-                    return None;
-                }
                 vac.insert(Peer::new_with_outgoing_address(addr));
                 atomic_inc(&self.stats.queued);
                 atomic_inc(&self.session_stats.queued);
@@ -99,6 +102,22 @@ impl PeerStates {
                 Some(addr)
             }
         }
+    }
+
+    // RIPTOR PATCH: a failed peer waiting to be retried gives way, or made-up ones could keep real ones out.
+    fn make_room(&self) -> bool {
+        if self.stats.dead.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let dead = self
+            .states
+            .iter()
+            .find(|e| matches!(e.value().get_state(), PeerState::Dead))
+            .map(|e| *e.key());
+        if let Some(handle) = dead {
+            self.forget_dead(handle);
+        }
+        dead.is_some()
     }
 
     // RIPTOR PATCH: how many peers have a full record.
