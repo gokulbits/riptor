@@ -310,6 +310,13 @@ impl Store {
         self.shared.stamps.matches(hash, &self.layout)
     }
 
+    pub fn file_exists(&self, file_id: usize) -> bool {
+        self.layout
+            .files
+            .get(file_id)
+            .is_some_and(|f| f.padding || f.path.is_file())
+    }
+
     pub fn read(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
         let slot = self.check_bounds(file_id, offset, buf.len())?;
         if slot.padding {
@@ -455,19 +462,19 @@ impl Store {
         let f = self.files.get(file_id, true)?;
         let prealloc = self.shared.config.lock().preallocation;
         let current = f.metadata()?.len();
+        // Right already: even allocating again would change its modified time on Linux.
+        if current == len {
+            return Ok(());
+        }
         match prealloc {
             Preallocation::Sparse => {
                 if let Err(e) = os::mark_sparse(&f) {
                     warn!("could not mark {:?} sparse: {e}", self.files.path(file_id));
                 }
-                if current != len {
-                    f.set_len(len)?;
-                }
+                f.set_len(len)?;
             }
             Preallocation::Full => {
-                if current != len {
-                    f.set_len(len)?;
-                }
+                f.set_len(len)?;
                 os::allocate(&f, len)?;
             }
         }

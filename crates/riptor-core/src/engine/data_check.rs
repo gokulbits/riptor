@@ -7,6 +7,7 @@ use librqbit_core::hash_id::Id20;
 use riptor_storage::layout_for;
 use tracing::{info, warn};
 
+use super::resume::all_there;
 use super::{parse_hash, unix_now, Engine, Job};
 use crate::model::NoticeLevel;
 use crate::scrub::{self, Plan, Progress};
@@ -98,10 +99,16 @@ impl Engine {
         self.scrubbing.lock().insert(hash, progress.clone());
         let rate = u64::from(self.settings.read().scrub_mib_per_sec) * 1024 * 1024;
         let p = progress.clone();
-        let result = tokio::task::spawn_blocking(move || scrub::run(&plan, &p, rate)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            let bad = scrub::run(&plan, &p, rate)?;
+            // Looked at afterwards: the drive may have gone during the check.
+            let there = bad.is_empty() || all_there(&plan.layout, only.as_deref());
+            anyhow::Ok((bad, there))
+        })
+        .await;
         self.scrubbing.lock().remove(&hash);
-        let bad = match result {
-            Ok(Ok(bad)) => bad,
+        let (bad, there) = match result {
+            Ok(Ok(found)) => found,
             Ok(Err(e)) => {
                 info!("data check stopped: {e:#}");
                 return;
@@ -111,24 +118,36 @@ impl Engine {
                 return;
             }
         };
-        let name = {
+        let (name, root) = {
             let mut records = self.records.write();
             let Some(r) = records.get_mut(&hash) else {
                 return;
             };
             r.last_scrub = Some(unix_now());
-            r.name.clone()
+            (r.name.clone(), r.root.clone())
         };
         self.dirty.store(true, Ordering::Relaxed);
         if bad.is_empty() {
             info!("data check: {name} is intact");
             return;
         }
+        if !there {
+            // Not damage: rechecking would throw away what we know and leave blank files.
+            warn!("data check: files of {name} are missing");
+            self.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{name}: files are missing from {}. Nothing was changed.",
+                    root.display()
+                ),
+            );
+            return;
+        }
         warn!("data check: {} damaged pieces in {name}", bad.len());
         self.notice(
             NoticeLevel::Warning,
             format!(
-                "{name}: {} piece(s) on disk are damaged. Riptor is checking the whole torrent again and will download them again.",
+                "{name}: {} piece(s) on disk are damaged or were changed. Riptor is checking the whole torrent again; resume it afterwards to download them again.",
                 bad.len()
             ),
         );

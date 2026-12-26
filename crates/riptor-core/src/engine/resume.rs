@@ -7,6 +7,7 @@ use anyhow::{ensure, Context};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{AddTorrent, AddTorrentOptions, Session, TorrentStatsState};
 use librqbit_core::hash_id::Id20;
+use riptor_storage::layout::Layout;
 use riptor_storage::{layout_for, TorrentRoot};
 use tracing::{info, warn};
 
@@ -14,6 +15,16 @@ use super::Engine;
 use crate::input;
 use crate::model::Record;
 use crate::session_db::{self, Entry};
+
+/// Every selected file exists.
+pub(super) fn all_there(layout: &Layout, only: Option<&[usize]>) -> bool {
+    layout
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| !f.padding && f.len > 0 && only.is_none_or(|o| o.contains(i)))
+        .all(|(_, f)| f.path.is_file())
+}
 
 impl Engine {
     /// Remembers what torrents' files look like, so the next start needn't read them.
@@ -26,6 +37,8 @@ impl Engine {
             match stats.state {
                 // Its old stamp still describes what it last proved.
                 TorrentStatsState::Initializing { .. } => continue,
+                // Kept for when the files are back.
+                TorrentStatsState::Error if h.files_missing() => continue,
                 TorrentStatsState::Error => {
                     self.storage.stamps.forget(&hash.as_string());
                     continue;
@@ -52,6 +65,38 @@ impl Engine {
             Ok(Ok(())) => {}
             Ok(Err(e)) => warn!("saving file stamps failed: {e}"),
             Err(e) => warn!("saving file stamps failed: {e}"),
+        }
+    }
+
+    /// Looks at finished torrents whose files went missing, say with an unplugged drive.
+    pub(super) async fn find_files(&self) {
+        let Ok(_g) = self.admin.try_lock() else {
+            return;
+        };
+        let session = self.session();
+        let gone: Vec<_> = session.with_torrents(|it| {
+            it.map(|(_, h)| h.clone())
+                .filter(|h| h.files_missing())
+                .collect()
+        });
+        for h in gone {
+            let Some(root) = self.factory.root_of(&h.info_hash()) else {
+                continue;
+            };
+            let Ok(Ok(layout)) = h.with_metadata(|m| layout_for(&root, m)) else {
+                continue;
+            };
+            let only = h.only_files();
+            let back = tokio::task::spawn_blocking(move || all_there(&layout, only.as_deref()))
+                .await
+                .unwrap_or(false);
+            if !back {
+                continue;
+            }
+            info!("files are back in {}", root.path.display());
+            if let Err(e) = h.check_again() {
+                warn!("checking files that came back failed: {e:#}");
+            }
         }
     }
 

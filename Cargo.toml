@@ -3,7 +3,7 @@ resolver = "2"
 members = ["src-tauri", "crates/*"]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "MIT"
 rust-version = "1.95"
@@ -47,3 +47,4 @@ librqbit-bencode = { path = "vendor/librqbit-bencode" }
 librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 librqbit-dht = { path = "vendor/librqbit-dht" }
+librqbit-lsd = { path = "vendor/librqbit-lsd" }

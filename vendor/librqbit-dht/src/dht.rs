@@ -75,6 +75,9 @@ struct MaybeUsefulNode {
     returned_peers: bool,
 }
 
+// RIPTOR PATCH: every lookup waits on one rate limiter, so with many torrents they pile up.
+const MAX_PENDING_LOOKUPS: usize = 256;
+
 fn make_rate_limiter() -> RateLimiter {
     // TODO: move to configuration, i'm lazy.
     let dht_queries_per_second = std::env::var("DHT_QUERIES_PER_SECOND")
@@ -372,6 +375,10 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                     tokio::select! {
                         addr = node_rx.recv() => {
                             let (id, addr, depth) = addr.unwrap();
+                            // RIPTOR PATCH: see MAX_PENDING_LOOKUPS; the next round asks again.
+                            if futs.len() >= MAX_PENDING_LOOKUPS {
+                                continue;
+                            }
                             futs.push(
                                 this.request_one(id, addr, depth)
                                     .map_err(|e| debug!("error: {e:#}"))

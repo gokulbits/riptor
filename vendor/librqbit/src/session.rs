@@ -940,6 +940,8 @@ impl Session {
                                     let span = add_torrent_span(st.info_hash());
                                     let (add_torrent, mut opts) = st.into_add_torrent()?;
                                     opts.preferred_id = Some(id);
+                                    // RIPTOR PATCH: Riptor decides what runs, after seeing the check.
+                                    opts.paused = true;
                                     let fut = session.add_torrent(add_torrent, Some(opts));
                                     let fut = fut.instrument(span);
                                     futs.push(fut);

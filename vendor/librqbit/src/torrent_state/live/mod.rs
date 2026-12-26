@@ -50,7 +50,7 @@ use std::{
     num::NonZeroU32,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -455,6 +455,7 @@ impl TorrentStateLive {
                 stats: Default::default(),
                 states: Default::default(),
                 live_outgoing_peers: Default::default(),
+                settled: Default::default(),
             },
             _locked: RwLock::new(TorrentStateLocked {
                 pieces: Some(PieceTracker::new(paused.chunk_tracker)),
@@ -673,6 +674,7 @@ impl TorrentStateLive {
             tx,
             counters,
             first_message_received: AtomicBool::new(false),
+            queued_uploads: AtomicUsize::new(0),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
         };
@@ -737,6 +739,7 @@ impl TorrentStateLive {
             tx,
             counters,
             first_message_received: AtomicBool::new(false),
+            queued_uploads: AtomicUsize::new(0),
             cancel_token: state.cancellation_token.child_token(),
             client_name_and_version: state.shared.client_name_and_version().to_owned(),
         };
@@ -800,6 +803,7 @@ impl TorrentStateLive {
             if state.shared.options.disable_upload() && state.is_finished_and_no_active_streams() {
                 debug!(?addr, "ignoring peer as we are finished");
                 state.peers.mark_peer_not_needed(addr);
+                state.peers.settle(addr);
                 continue;
             }
 
@@ -811,11 +815,13 @@ impl TorrentStateLive {
 
             if session.ipv4_only && addr.is_ipv6() {
                 debug!(?addr, "skipping ipv6 peer (ipv4_only=true)");
+                state.peers.settle_queued(addr);
                 continue;
             }
 
             if addr.port() == 0 {
                 debug!(?addr, "skipping peer with port 0");
+                state.peers.settle_queued(addr);
                 continue;
             }
 
@@ -826,6 +832,7 @@ impl TorrentStateLive {
                     .blocked_outgoing
                     .fetch_add(1, Ordering::Relaxed);
                 debug!(?addr, "blocked outgoing connection (by the blacklist)");
+                state.peers.settle_queued(addr);
                 continue;
             }
 
@@ -840,6 +847,7 @@ impl TorrentStateLive {
                     .blocked_outgoing
                     .fetch_add(1, Ordering::Relaxed);
                 debug!(?addr, "blocked outgoing connection (by the allowlist)");
+                state.peers.settle_queued(addr);
                 continue;
             }
 
@@ -1098,6 +1106,12 @@ impl TorrentStateLive {
             .map(|socket_addr| self.peer_queue_tx.send(socket_addr))
             .take_while(|r| r.is_ok())
             .last();
+        // RIPTOR PATCH: the settled ones are only addresses by now.
+        for addr in self.peers.take_settled() {
+            if self.add_peer_if_not_seen(addr).is_err() {
+                break;
+            }
+        }
     }
 
     async fn task_send_pex_to_peer(
@@ -1186,6 +1200,8 @@ impl TorrentStateLive {
 }
 
 const DEFAULT_PEER_REQUEST_WINDOW: usize = 128;
+// RIPTOR PATCH: far more than clients queue; past it the peer is only filling our memory.
+const MAX_QUEUED_UPLOADS: usize = 2048;
 
 struct PeerFlowControl {
     i_am_choked: bool,
@@ -1222,6 +1238,9 @@ struct PeerHandler {
     tx: PeerTx,
 
     first_message_received: AtomicBool,
+
+    // RIPTOR PATCH: blocks the peer asked for that haven't been read yet.
+    queued_uploads: AtomicUsize,
 
     cancel_token: CancellationToken,
 
@@ -1342,6 +1361,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn read_chunk(&self, chunk: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
+        self.queued_uploads.fetch_sub(1, Ordering::Relaxed);
         self.state.file_ops().read_chunk(self.addr, chunk, buf)
     }
 
@@ -1494,6 +1514,9 @@ impl PeerHandler {
             PeerState::NotNeeded => {
                 // Restore it as std::mem::take() replaced it above.
                 pe.value_mut().set_state(PeerState::NotNeeded, peers);
+                // RIPTOR PATCH: the record goes once the connection is over; see SettledPeers.
+                drop(pe);
+                peers.settle(handle);
                 return Ok(());
             }
             s @ PeerState::Queued | s @ PeerState::Dead => {
@@ -1515,6 +1538,9 @@ impl PeerHandler {
             None => {
                 trace!("peer died without errors, not re-queueing");
                 pe.value_mut().set_state(PeerState::NotNeeded, peers);
+                // RIPTOR PATCH: see SettledPeers.
+                drop(pe);
+                peers.settle(handle);
                 return Ok(());
             }
         };
@@ -1524,6 +1550,9 @@ impl PeerHandler {
         if self.state.is_finished_and_no_active_streams() {
             debug!("torrent finished, not re-queueing");
             pe.value_mut().set_state(PeerState::NotNeeded, peers);
+            // RIPTOR PATCH: see SettledPeers.
+            drop(pe);
+            peers.settle(handle);
             return Ok(());
         }
 
@@ -1535,6 +1564,9 @@ impl PeerHandler {
                 peer = handle.to_string(),
                 "incoming peer died, not re-queueing"
             );
+            // RIPTOR PATCH: its port was a throwaway one, so nothing would use the record again.
+            drop(pe);
+            peers.forget_dead(handle);
             return Ok(());
         }
 
@@ -1709,6 +1741,11 @@ impl PeerHandler {
                 "got request for a chunk that is not ready to upload. chunk {:?}",
                 chunk_info
             );
+        }
+
+        // RIPTOR PATCH: see MAX_QUEUED_UPLOADS.
+        if self.queued_uploads.fetch_add(1, Ordering::Relaxed) >= MAX_QUEUED_UPLOADS {
+            anyhow::bail!("peer asked for too many blocks at once");
         }
 
         self.state

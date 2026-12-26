@@ -8,6 +8,7 @@ fn main() {
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {
+    riptor_core::limit_arenas();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?

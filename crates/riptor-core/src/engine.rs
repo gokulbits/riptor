@@ -76,6 +76,8 @@ enum Job {
     StampFiles,
     /// Put back torrents that have a record but aren't in the session.
     RepairSession,
+    /// Carry on with finished torrents whose files are back.
+    FindFiles,
 }
 
 pub struct EngineConfig {
@@ -113,6 +115,10 @@ struct Runtime {
     priorities_applied: Option<usize>,
     /// Held because its drive is nearly full.
     no_space: bool,
+    /// Finished once, but a check found less on disk; downloads again only when resumed.
+    data_lost: bool,
+    /// The user picked more files, so being unfinished is no surprise.
+    picked_more: bool,
 }
 
 pub struct Engine {
@@ -222,6 +228,7 @@ struct Observed {
     tracker: Option<String>,
     swarm: Option<crate::swarm::Swarm>,
     scrub: Option<f32>,
+    files_missing: bool,
     /// Name findings for a torrent that had none yet.
     findings: Option<Vec<Finding>>,
 }
@@ -816,11 +823,29 @@ impl Engine {
     }
 
     pub fn resume(&self, ids: &[String]) -> anyhow::Result<()> {
-        self.set_intent(ids, Intent::Started).map(|_| ())
+        let hashes = self.set_intent(ids, Intent::Started)?;
+        self.allow_repair(&hashes);
+        Ok(())
     }
 
     pub fn force_start(&self, ids: &[String]) -> anyhow::Result<()> {
-        self.set_intent(ids, Intent::Forced).map(|_| ())
+        let hashes = self.set_intent(ids, Intent::Forced)?;
+        self.allow_repair(&hashes);
+        Ok(())
+    }
+
+    /// Resuming a finished torrent that lost data is the go-ahead to download it again.
+    fn allow_repair(&self, hashes: &[Id20]) {
+        let mut records = self.records.write();
+        let mut rt = self.runtime.lock();
+        for h in hashes {
+            if let (Some(rec), Some(r)) = (records.get_mut(h), rt.get_mut(h)) {
+                if std::mem::take(&mut r.data_lost) {
+                    rec.completed_on = None;
+                    rec.queue_pos = Some(u32::MAX);
+                }
+            }
+        }
     }
 
     pub async fn remove(&self, ids: &[String], delete_files: bool) -> anyhow::Result<()> {
@@ -1150,7 +1175,20 @@ impl Engine {
             "invalid file selection"
         );
         let set: HashSet<usize> = only_files.into_iter().collect();
-        self.session().update_only_files(&t, &set).await
+        let adds = t
+            .only_files()
+            .is_some_and(|old| set.iter().any(|i| !old.contains(i)));
+        if adds {
+            // Before the change, so a tick in between doesn't take it for lost data.
+            self.runtime.lock().entry(hash).or_default().picked_more = true;
+        }
+        let result = self.session().update_only_files(&t, &set).await;
+        if adds && (result.is_err() || t.stats().finished) {
+            if let Some(r) = self.runtime.lock().get_mut(&hash) {
+                r.picked_more = false;
+            }
+        }
+        result
     }
 
     pub fn set_file_priority(
@@ -2316,6 +2354,10 @@ impl Engine {
         self.runtime.lock().get(hash).is_some_and(|r| r.no_space)
     }
 
+    fn data_lost(&self, hash: &Id20) -> bool {
+        self.runtime.lock().get(hash).is_some_and(|r| r.data_lost)
+    }
+
     async fn tick(&self) {
         self.check_disk_space();
         let session = self.session();
@@ -2363,6 +2405,7 @@ impl Engine {
                         .map(str::to_string),
                     swarm: crate::swarm::get(&hash),
                     scrub: self.data_check_progress(&hash),
+                    files_missing: h.files_missing(),
                     findings: want_findings
                         .get(&hash)
                         .and_then(|name| h.with_metadata(|m| name_findings(&m.info, name)).ok()),
@@ -2376,6 +2419,7 @@ impl Engine {
         let mut by_id: HashMap<usize, (Id20, Arc<ManagedTorrent>)> = HashMap::new();
         let mut web_wanted = Vec::new();
         let mut finished = Vec::new();
+        let mut newly_lost = Vec::new();
         // Done once the record lock is back off: each one calls into librqbit
         // or takes a lock of its own.
         let mut limits = Vec::new();
@@ -2505,10 +2549,20 @@ impl Engine {
                     rec.queue_pos = None;
                     // Not the user's own data being seeded.
                     finished.push((hash, rec.name.clone(), rec.all_time_download > 0));
-                } else if !stats.finished && rec.completed_on.is_some() && running {
-                    // More files were selected after completion.
+                }
+                if rec.completed_on.is_none() {
+                    r.picked_more = false;
+                }
+                let lost = !stats.finished && rec.completed_on.is_some() && verified;
+                if lost && std::mem::take(&mut r.picked_more) {
                     rec.completed_on = None;
                     rec.queue_pos = Some(u32::MAX);
+                    r.data_lost = false;
+                } else {
+                    if lost && !r.data_lost && rec.intent != Intent::Stopped {
+                        newly_lost.push(rec.name.clone());
+                    }
+                    r.data_lost = lost;
                 }
 
                 global.dl_rate += r.dl_rate as u64;
@@ -2525,7 +2579,7 @@ impl Engine {
                     busy_or_error: matches!(
                         stats.state,
                         TorrentStatsState::Initializing { .. } | TorrentStatsState::Error
-                    ),
+                    ) || r.data_lost,
                     queue_pos: rec.queue_pos,
                     total_done: stats.progress_bytes,
                     all_time_upload: rec.all_time_upload,
@@ -2543,6 +2597,12 @@ impl Engine {
                 summary.swarm_seeds = swarm.map(|s| s.seeders);
                 summary.swarm_leechers = swarm.map(|s| s.leechers);
                 summary.scrub = o.scrub;
+                if o.files_missing {
+                    summary.error = Some(format!(
+                        "Files are missing from {}. Reconnect the drive or put them back and Riptor carries on. To download them again, recheck the torrent and then resume it.",
+                        rec.root.display()
+                    ));
+                }
                 summaries.push(summary);
                 if running && !stats.finished {
                     if let Some(live) = &o.live {
@@ -2604,6 +2664,18 @@ impl Engine {
 
         self.sync_web_seeds(&session, web_wanted);
 
+        // One notice, however many torrents a drive took with it.
+        if let Some(first) = newly_lost.first() {
+            let which = match newly_lost.len() {
+                1 => first.clone(),
+                n => format!("{first} and {} more", n - 1),
+            };
+            self.notice(
+                NoticeLevel::Warning,
+                format!("{which}: finished before, but some of the data is missing or changed. Nothing is downloaded until you resume."),
+            );
+        }
+
         for (hash, name, downloaded) in finished {
             let _ = self.events.send(Event::Finished {
                 id: hash.as_string(),
@@ -2645,7 +2717,10 @@ impl Engine {
                 continue;
             }
             if let Action::Start { id } = &a {
-                if by_id.get(id).is_some_and(|(h, _)| self.no_space(h)) {
+                if by_id
+                    .get(id)
+                    .is_some_and(|(h, _)| self.no_space(h) || self.data_lost(h))
+                {
                     continue;
                 }
             }
@@ -2654,7 +2729,9 @@ impl Engine {
             }
         }
         for (id, (hash, h)) in &by_id {
-            if (blocked || held(*id) || self.no_space(hash)) && !h.is_paused() {
+            if (blocked || held(*id) || self.no_space(hash) || self.data_lost(hash))
+                && !h.is_paused()
+            {
                 let _ = session.pause(h).await;
             }
         }
@@ -2696,8 +2773,14 @@ impl Engine {
         if n % 300 == 200 {
             self.queue_job(Job::StampFiles);
         }
+        if n % 300 == 100 {
+            tokio::task::spawn_blocking(riptor_storage::release_memory);
+        }
         if n % 30 == 15 && gone_from_session {
             self.queue_job(Job::RepairSession);
+        }
+        if n % 15 == 7 && by_id.values().any(|(_, h)| h.files_missing()) {
+            self.queue_job(Job::FindFiles);
         }
         if n % 15 == 1 {
             self.queue_job(Job::NetInfo);
@@ -3109,6 +3192,7 @@ fn summarize(
         TorrentStatsState::Initializing { .. } => TorrentState::Checking,
         TorrentStatsState::Paused => match rec.intent {
             Intent::Stopped => TorrentState::Stopped,
+            _ if r.data_lost => TorrentState::Error,
             _ if r.no_space => TorrentState::NoSpace,
             _ => TorrentState::Queued,
         },
@@ -3169,7 +3253,12 @@ fn summarize(
         dl_limit_kib: rec.dl_limit_kib,
         ul_limit_kib: rec.ul_limit_kib,
         piece_order: rec.piece_order,
-        error: stats.error.clone(),
+        error: stats.error.clone().or_else(|| {
+            r.data_lost.then(|| {
+                "This torrent was finished, but some of its data is missing or changed. Resume it to download those parts again."
+                    .to_string()
+            })
+        }),
         checksum: rec
             .checksums
             .as_ref()

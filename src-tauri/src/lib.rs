@@ -143,6 +143,7 @@ fn pump_events(app: AppHandle, engine: Arc<Engine>) {
 }
 
 pub fn run() {
+    riptor_core::limit_arenas();
     tracing_subscriber::registry()
         .with(
             EnvFilter::try_from_default_env()

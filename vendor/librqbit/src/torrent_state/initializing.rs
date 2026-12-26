@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -24,6 +25,18 @@ use crate::{
 const MAX_FASTRESUME_CHECKS: usize = 64;
 
 use super::{ManagedTorrentShared, TorrentMetadata, paused::TorrentStatePaused};
+
+/// RIPTOR PATCH: a finished torrent's files are gone. Its progress is kept for when they're back.
+#[derive(Debug)]
+pub struct FilesMissing;
+
+impl std::fmt::Display for FilesMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("files of this finished torrent are missing")
+    }
+}
+
+impl std::error::Error for FilesMissing {}
 
 pub struct TorrentStateInitializing {
     pub(crate) files: FileStorage,
@@ -81,6 +94,27 @@ impl TorrentStateInitializing {
 
     pub(crate) fn finish_check(&self) {
         self.check_running.store(false, Ordering::Release);
+    }
+
+    // RIPTOR PATCH: see FilesMissing.
+    fn finished_but_files_gone(&self, have: &dyn BitV) -> bool {
+        let only: Option<HashSet<usize>> =
+            self.only_files.as_ref().map(|o| o.iter().copied().collect());
+        let wanted: Vec<_> = self
+            .metadata
+            .file_infos
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| {
+                !f.attrs.padding && f.len > 0 && only.as_ref().is_none_or(|o| o.contains(i))
+            })
+            .collect();
+        let have = have.as_slice();
+        let finished = wanted.iter().all(|(_, f)| {
+            have.get(f.piece_range_usize())
+                .is_some_and(|pieces| pieces.all())
+        });
+        finished && wanted.iter().any(|(i, _)| !self.files.file_exists(*i))
     }
 
     async fn validate_fastresume(
@@ -206,16 +240,31 @@ impl TorrentStateInitializing {
             .context("session is dead")?
             .bitv_factory
             .clone();
+        // RIPTOR PATCH: loaded after an error too, to tell missing files from missing pieces.
+        let have_pieces = match bitv_factory.load(id).await {
+            Ok(have) => have,
+            Err(_) if self.previously_errored => None,
+            Err(e) => return Err(e).context("error loading have_pieces"),
+        };
+        if let Some(have) = &have_pieces {
+            let gone = self
+                .shared
+                .spawner
+                .block_in_place_with_semaphore(|| self.finished_but_files_gone(&**have))
+                .await;
+            if gone {
+                return Err(FilesMissing.into());
+            }
+        }
         let have_pieces = if self.previously_errored {
+            // Dropped first: it writes itself out once more when it goes.
+            drop(have_pieces);
             if let Err(e) = bitv_factory.clear(id).await {
                 warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, error=?e, "error clearing bitfield");
             }
             None
         } else {
-            bitv_factory
-                .load(id)
-                .await
-                .context("error loading have_pieces")?
+            have_pieces
         };
 
         let have_pieces = self.validate_fastresume(&*bitv_factory, have_pieces).await;

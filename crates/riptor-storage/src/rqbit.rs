@@ -188,6 +188,10 @@ impl TorrentStorage for CachedStorage {
         self.store.unchanged(&self.hash)
     }
 
+    fn file_exists(&self, file_id: usize) -> bool {
+        self.store.file_exists(file_id)
+    }
+
     fn on_piece_completed(&self, piece_index: ValidPieceIndex) -> anyhow::Result<()> {
         self.store.piece_completed(piece_index.get())
     }

@@ -3306,8 +3306,6 @@ dependencies = [
 [[package]]
 name = "librqbit-lsd"
 version = "9.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d1d2699a46a9dc83693c5fbbf288a17b77a24b9924815a69bfc97853a47af42"
 dependencies = [
  "anyhow",
  "atoi",
@@ -4996,7 +4994,7 @@ dependencies = [
 
 [[package]]
 name = "riptor"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -5032,7 +5030,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "argon2",
@@ -5075,7 +5073,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-daemon"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "riptor-core",
@@ -5096,7 +5094,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-net"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "reqwest",
  "tokio",
@@ -5105,7 +5103,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-rss"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "parking_lot 0.13.0",
@@ -5121,7 +5119,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-search"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5146,7 +5144,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-seeding"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -5154,7 +5152,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-services"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "parking_lot 0.13.0",
@@ -5174,10 +5172,11 @@ dependencies = [
 
 [[package]]
 name = "riptor-storage"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "criterion",
+ "libc",
  "librqbit",
  "librqbit-core",
  "lru",
@@ -5195,7 +5194,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-vpn"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -5210,7 +5209,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-vpn-helper"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "riptor-vpn",
@@ -5222,7 +5221,7 @@ dependencies = [
 
 [[package]]
 name = "riptor-webapi"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "argon2",

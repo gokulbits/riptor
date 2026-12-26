@@ -40,6 +40,29 @@ fn read_total_memory() -> Option<u64> {
     None
 }
 
+/// Memory freed in one glibc arena can't serve another, and it makes eight per core.
+/// Call before any thread starts.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+pub fn limit_arenas() {
+    // SAFETY: mallopt only sets a number inside the allocator.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 4) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn limit_arenas() {}
+
+/// Gives freed memory back to the OS; glibc alone only does that at the end of the heap.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+pub fn release_memory() {
+    // SAFETY: malloc_trim takes the allocator's own locks and touches only free memory.
+    unsafe { libc::malloc_trim(0) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn release_memory() {}
+
 /// NTFS needs the flag; Linux files are sparse already.
 #[cfg(windows)]
 #[allow(unsafe_code)]

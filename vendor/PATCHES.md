@@ -32,6 +32,10 @@ same release as the fork, so keep them on 9.0.1 until the fork is rebased.
 | `src/read_buf.rs` | `read_handshake` keeps reading, under one deadline, until the whole 68-byte handshake is in. | It assumed one read returns all of it, which encrypted streams (and slow links) don't guarantee. | Not yet; a plain robustness fix. |
 | `src/riptor_observe.rs`, `src/peer_connection.rs`, `src/lib.rs` | A process-wide observer told each peer's `yourip` from its extended handshake (BEP 10). | Riptor's swarm leak check compares the address peers see with the VPN's (`riptor-core/src/seen_ip.rs`). | Not yet; upstream might prefer it in per-peer stats. |
 | `src/session.rs` | `checked_validate` bounds `piece length` (non-zero, at most 256 MiB) at both places metadata is validated: the torrent-file path and the BEP 9 path. | `librqbit_core::lengths::Lengths::new` guards `total_length` but divides by `piece_length` without checking it, so metadata claiming 0 aborts the process. Peers send metadata too, so it can't be checked only on the way in; `riptor_core::input::check_metadata` is the earlier, friendlier check for bytes Riptor holds. `librqbit-core` is not vendored, so this is the lowest layer Riptor can reach. | Worth reporting: the fix belongs in `Lengths::new`. |
+| `src/torrent_state/live/peers/mod.rs`, `live/mod.rs` | A peer the torrent is done with loses its record; only its address is kept (`SettledPeers`, the last 8192), so it isn't dialled again. An incoming peer that left is forgotten. Past 4096 records a new peer takes the place of one that failed, or is refused if none has. | Records were never removed, so a finished torrent kept every peer it ever tried: memory grew for as long as it seeded. A peer sending made-up peer lists could grow it at will. Tests: `riptor-core/tests/peer_memory.rs`. | Not yet; a plain leak fix. |
+| `src/torrent_state/live/mod.rs` | A peer with more than 2048 requested blocks waiting is disconnected (`MAX_QUEUED_UPLOADS`). | The upload queue had no limit, so under an upload limit one peer could fill our memory with requests. Test: `riptor-core/tests/peer_memory.rs`. | Not yet. |
+| `src/storage/mod.rs`, `src/torrent_state/initializing.rs`, `src/torrent_state/mod.rs` | `TorrentStorage::file_exists`: when the saved progress says a torrent is finished and a selected file is gone, the check ends in a `FilesMissing` error and keeps the progress. `ManagedTorrent::files_missing` reports it and `check_again` looks again, paused. | A missing file read as "not downloaded yet": the progress was thrown away, blank files were made and everything downloaded again, for instance when a drive wasn't mounted. Tests: `riptor-core/tests/loopback.rs`. | Not yet. |
+| `src/session.rs` | Restored torrents always start paused. | They went live straight after their check, before Riptor had seen the result or applied its holds. | No: Riptor's scheduler starts them. |
 
 ### Security findings to report upstream
 
@@ -55,6 +59,15 @@ Copied from crates.io and wired in via `[patch.crates-io]`.
 | `dht/src/dht.rs`, `dht/src/persistence.rs`, `dht/src/lib.rs` | Node ids are random (`random_node_id`) instead of `-rQ9010-` plus random bytes, and a saved `dht.json` whose id has that shape (`names_a_client`) is loaded without its table and peer store, so a new id is made. | Every DHT query carries the node id, so the prefix named the client and its version to thousands of nodes. A tagged id also sits in a narrow corner of the keyspace. Test: `riptor-core/tests/identity.rs`. | Not yet; BEP 42 ids would be better upstream. |
 | `dht/src/dht.rs`, `dht/src/persistence.rs` | `DhtConfig::remembered_port`: when the port came from the saved `dht.json` and can't be bound, bind a random one instead of failing. | The saved port is random the first time. Windows reserves UDP ranges that change between boots (and other programs can hold a port), and the failed bind stopped the whole session: "Riptor could not start", os error 10013. A port the user chose still fails loudly. Test: `riptor-core/tests/dht_port.rs`. | Not yet; a plain robustness fix. |
 | `tracker-comms/src/observe.rs`, `tracker_comms.rs`, `tracker_comms_http.rs`, `lib.rs` | A process-wide observer told about every announce: host, success, seeders and leechers (HTTP and UDP), and the BEP 24 `external ip`. HTTP `complete`/`incomplete` became optional so "not sent" isn't read as zero. | Seeding where the swarm needs it, the swarm leak check and the connections ledger. | Not yet; a per-torrent stats channel would be cleaner upstream. |
+| `dht/src/dht.rs` | At most 256 lookups wait at once per torrent (`MAX_PENDING_LOOKUPS`); the next round asks again. | All lookups share one rate limiter, so with a few hundred running torrents they were added faster than they were sent. No test. | Not yet. |
+
+## librqbit-lsd 9.0.1
+
+Copied from crates.io (without its example) and wired in via `[patch.crates-io]`.
+
+| File | Change | Why | Upstream |
+| --- | --- | --- | --- |
+| `src/lib.rs` | The announce task ends when the torrent drops its peer stream. | Every start of a torrent left another task running until the session ended, still announcing torrents that had been stopped. No test: it needs multicast sockets, which would raise a firewall prompt. | Not yet; a plain leak fix. |
 
 ## librqbit-bencode 9.0.1
 

@@ -49,7 +49,7 @@ use crate::torrent_state::stats::LiveStats;
 use crate::type_aliases::FileInfos;
 use crate::type_aliases::PeerStream;
 
-use initializing::TorrentStateInitializing;
+use initializing::{FilesMissing, TorrentStateInitializing};
 
 use self::paused::TorrentStatePaused;
 pub use self::stats::{TorrentStats, TorrentStatsState};
@@ -228,6 +228,16 @@ impl ManagedTorrent {
 
     pub fn set_trackers(&self, trackers: Vec<url::Url>) {
         *self.trackers_override.write() = Some(trackers);
+    }
+
+    // RIPTOR PATCH: in error only because a finished torrent's files are gone.
+    pub fn files_missing(&self) -> bool {
+        matches!(&self.locked.read().state, ManagedTorrentState::Error(e) if e.is::<FilesMissing>())
+    }
+
+    // RIPTOR PATCH: looks again after an error, and leaves the torrent paused.
+    pub fn check_again(self: &Arc<Self>) -> anyhow::Result<()> {
+        self.start(None, true)
     }
 
     // RIPTOR PATCH: which pieces are on disk, for the piece map.
@@ -456,7 +466,9 @@ impl ManagedTorrent {
                     }
                     Ok(())
                 }
-                ManagedTorrentState::Error(_) => {
+                ManagedTorrentState::Error(e) => {
+                    // RIPTOR PATCH: missing files say nothing against the saved progress.
+                    let previously_errored = !e.is::<FilesMissing>();
                     let metadata = t.metadata.load_full().expect("TODO");
                     let initializing = Arc::new(TorrentStateInitializing::new(
                         t.shared.clone(),
@@ -465,7 +477,7 @@ impl ManagedTorrent {
                         t.shared
                             .storage_factory
                             .create_and_init(t.shared(), &metadata)?,
-                        true,
+                        previously_errored,
                     ));
                     g.state = ManagedTorrentState::Initializing(initializing.clone());
                     t.state_change_notify.notify_waiters();
