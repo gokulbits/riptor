@@ -123,6 +123,11 @@ pub trait TorrentStorage: Send + Sync {
         false
     }
 
+    /// RIPTOR PATCH: false when the file is gone, so a finished torrent isn't taken for a new one.
+    fn file_exists(&self, _file_id: usize) -> bool {
+        true
+    }
+
     // Create/open files etc.
     fn init(
         &mut self,
@@ -179,6 +184,11 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
     // RIPTOR PATCH: see the trait.
     fn data_unchanged(&self) -> bool {
         (**self).data_unchanged()
+    }
+
+    // RIPTOR PATCH: see the trait.
+    fn file_exists(&self, file_id: usize) -> bool {
+        (**self).file_exists(file_id)
     }
 
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {

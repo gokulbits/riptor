@@ -553,9 +553,14 @@ async fn kill_switch_blocks_everything_until_lifted() {
 
 /// A finished torrent in a fresh engine, with its data in `downloads/content`.
 async fn finished_torrent(tmp: &Path) -> (PathBuf, PathBuf, String) {
+    make_content(&tmp.join("downloads").join("content"));
+    seed_content(tmp).await
+}
+
+/// The same for whatever is in `downloads/content` already.
+async fn seed_content(tmp: &Path) -> (PathBuf, PathBuf, String) {
     let downloads = tmp.join("downloads");
     let content = downloads.join("content");
-    make_content(&content);
     let created = create_torrent(
         &content,
         CreateTorrentOptions {
@@ -625,6 +630,101 @@ async fn restarting_reads_nothing_until_a_file_changes() {
     assert!(t.progress > 0.0, "only the damaged piece is lost");
     assert!(engine.statistics().disk.disk_reads > 0);
     engine.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_torrent_waits_for_missing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (data_dir, content, id) = finished_torrent(tmp.path()).await;
+    let away = tmp.path().join("unplugged");
+    std::fs::rename(&content, &away).unwrap();
+
+    // Twice: the first start must not make the next one believe the files are there.
+    for run in 0..2 {
+        let (engine, mut events) = restart(&data_dir).await;
+        let t = wait_for(&mut events, &id, "the missing files noticed", |t| {
+            t.state == TorrentState::Error
+        })
+        .await;
+        assert!(t.error.unwrap().contains("missing"), "run {run}");
+        assert!(t.completed_on.is_some());
+        engine.resume(std::slice::from_ref(&id)).unwrap();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(engine.snapshot().0[0].state, TorrentState::Error);
+        assert!(!content.exists(), "blank files were made");
+        if run == 1 {
+            // Back again: it carries on by itself, without reading everything.
+            std::fs::rename(&away, &content).unwrap();
+            wait_for(&mut events, &id, "seeding again", complete).await;
+            assert_eq!(engine.statistics().disk.disk_reads, 0);
+        }
+        engine.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_torrent_downloads_again_only_when_resumed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (data_dir, content, id) = finished_torrent(tmp.path()).await;
+    // Someone edits a file they downloaded.
+    let file = content.join("a.bin");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[..4096].fill(0xAA);
+    std::fs::write(&file, &bytes).unwrap();
+
+    let (engine, mut events) = restart(&data_dir).await;
+    let t = wait_for(&mut events, &id, "the change noticed", |t| {
+        t.state == TorrentState::Error
+    })
+    .await;
+    assert!(t.progress > 0.0 && t.progress < 1.0);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let t = engine.snapshot().0[0].clone();
+    assert_eq!(t.state, TorrentState::Error);
+    assert!(t.completed_on.is_some());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "the edit is kept");
+
+    engine.resume(std::slice::from_ref(&id)).unwrap();
+    wait_for(&mut events, &id, "the go-ahead", downloading).await;
+    engine.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn picking_more_files_after_finishing_downloads_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let content = tmp.path().join("downloads").join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    // Whole pieces, so the files don't share one.
+    for (name, fill) in [("one.bin", 1u8), ("two.bin", 2)] {
+        std::fs::write(content.join(name), vec![fill; 512 * 1024]).unwrap();
+    }
+    let (data_dir, content, id) = seed_content(tmp.path()).await;
+
+    let (engine, mut events) = restart(&data_dir).await;
+    wait_for(&mut events, &id, "restart", complete).await;
+    let one = engine
+        .files(&id)
+        .unwrap()
+        .iter()
+        .position(|f| f.path.ends_with("one.bin"))
+        .unwrap();
+    engine.set_files(&id, vec![one]).await.unwrap();
+    std::fs::remove_file(content.join("two.bin")).unwrap();
+    engine.recheck(std::slice::from_ref(&id)).await.unwrap();
+    // The size drops to the one file that's still selected.
+    wait_for(&mut events, &id, "one file finished", |t| {
+        complete(t) && t.size == 512 * 1024 && t.completed_on.is_some()
+    })
+    .await;
+
+    engine.set_files(&id, vec![0, 1]).await.unwrap();
+    let t = wait_for(&mut events, &id, "the other file wanted", downloading).await;
+    assert!(t.completed_on.is_none());
+    engine.shutdown().await.unwrap();
+}
+
+fn downloading(t: &riptor_core::TorrentSummary) -> bool {
+    matches!(t.state, TorrentState::Downloading | TorrentState::StalledDl)
 }
 
 #[tokio::test(flavor = "multi_thread")]

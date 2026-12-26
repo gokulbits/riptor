@@ -328,11 +328,12 @@ async fn the_data_check_finds_damage_and_rechecks() {
     .await
     .expect("a damage warning");
     assert!(warned.contains("1 piece"));
-    // The recheck drops the bad piece, so it's no longer complete.
-    wait_for(&mut events, &id, "the recheck", |t| {
-        t.progress < 1.0 && t.state != riptor_core::TorrentState::Checking
+    // The recheck drops the bad piece, and it waits for the user from there.
+    let t = wait_for(&mut events, &id, "the recheck", |t| {
+        t.progress < 1.0 && t.state == riptor_core::TorrentState::Error
     })
     .await;
+    assert!(t.completed_on.is_some());
     engine.shutdown().await.unwrap();
 }
 

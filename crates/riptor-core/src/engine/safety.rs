@@ -33,6 +33,7 @@ impl Engine {
                 self.stamp_files(&session, true).await
             }
             Job::RepairSession => self.repair_session().await,
+            Job::FindFiles => self.find_files().await,
             Job::Scrub(h) => {
                 let _one_at_a_time = self.disk_job.lock().await;
                 self.scrub(h).await

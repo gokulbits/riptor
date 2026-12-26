@@ -715,7 +715,7 @@ export function SettingsDialog({ onClose, initialSection = "downloads" }: { onCl
                   checked={s.scrub_days != null}
                   onChange={(v) => set({ scrub_days: v ? 30 : null })}
                   label="Check finished data in the background"
-                  hint="Re-reads what you seed now and then and compares it with the torrent, so a damaged disk doesn't send bad data. Damaged parts are downloaded again."
+                  hint="Re-reads what you seed now and then and compares it with the torrent, so a damaged disk doesn't send bad data. Damaged parts are downloaded again only when you resume the torrent."
                 />
                 {s.scrub_days != null && (
                   <div className="grid grid-cols-2 gap-3">
